@@ -101,11 +101,22 @@ class CadCanvas {
 public:
     void resize(int logical_w, int logical_h, float scale = 1.0f) {
         if (logical_w <= 0 || logical_h <= 0) return;
-        m_scale = std::clamp(scale, 1.0f, 4.0f);
+        m_scale = std::clamp(scale, 0.75f, 4.0f);
         m_logical_w = logical_w;
         m_logical_h = logical_h;
         m_w = static_cast<int>(std::lround(logical_w * m_scale));
         m_h = static_cast<int>(std::lround(logical_h * m_scale));
+        m_pixels.assign(static_cast<size_t>(m_w) * static_cast<size_t>(m_h), 0xFF0D0E10u);
+    }
+
+    // Exact pixel-buffer resize for fluid responsive viewports (guarantees exact 2x SSAA alignment!)
+    void resize_exact(int pixel_w, int pixel_h, float render_scale) {
+        if (pixel_w <= 0 || pixel_h <= 0) return;
+        m_scale = std::clamp(render_scale, 0.75f, 4.0f);
+        m_w = pixel_w;
+        m_h = pixel_h;
+        m_logical_w = std::max(1, static_cast<int>(std::lround(pixel_w / m_scale)));
+        m_logical_h = std::max(1, static_cast<int>(std::lround(pixel_h / m_scale)));
         m_pixels.assign(static_cast<size_t>(m_w) * static_cast<size_t>(m_h), 0xFF0D0E10u);
     }
 

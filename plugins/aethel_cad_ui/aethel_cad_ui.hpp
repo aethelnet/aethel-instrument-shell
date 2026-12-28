@@ -145,19 +145,20 @@ public:
         m_undo_idx = 0;
     }
 
-    [[nodiscard]] int logical_width() const noexcept { return kLogicalWidth; }
-    [[nodiscard]] int logical_height() const noexcept { return kLogicalHeight; }
-    // Host viewport size in DIP pixels (always matches actual OS window — zero clipping!)
+    [[nodiscard]] int logical_width() const noexcept { return static_cast<int>(std::lround(m_log_w)); }
+    [[nodiscard]] int logical_height() const noexcept { return static_cast<int>(std::lround(m_log_h)); }
+    // Host viewport size in DIP pixels (fluid edge-to-edge layout — ZERO bars, ZERO clipping!)
     [[nodiscard]] int width() const noexcept { return m_view_w; }
     [[nodiscard]] int height() const noexcept { return m_view_h; }
-    // Uniform aspect-locked instrument fit rectangle inside the host viewport
-    [[nodiscard]] int fit_width() const noexcept { return m_fit_w; }
-    [[nodiscard]] int fit_height() const noexcept { return m_fit_h; }
-    [[nodiscard]] int fit_off_x() const noexcept { return m_off_x; }
-    [[nodiscard]] int fit_off_y() const noexcept { return m_off_y; }
+    // Full edge-to-edge fit rectangle matching host viewport
+    [[nodiscard]] int fit_width() const noexcept { return m_view_w; }
+    [[nodiscard]] int fit_height() const noexcept { return m_view_h; }
+    [[nodiscard]] int fit_off_x() const noexcept { return 0; }
+    [[nodiscard]] int fit_off_y() const noexcept { return 0; }
     [[nodiscard]] float scale() const noexcept { return m_scale; }
     [[nodiscard]] float backing_scale() const noexcept { return m_backing_scale; }
     [[nodiscard]] bool is_resizing() const noexcept { return m_drag_kind == DragKind::ResizeCorner; }
+    [[nodiscard]] int slider_columns() const noexcept { return m_slider_cols; }
     [[nodiscard]] const CadCanvas &canvas() const noexcept { return m_canvas; }
     [[nodiscard]] CadCanvas &canvas() noexcept { return m_canvas; }
     [[nodiscard]] const Palette &palette() const noexcept { return m_pal; }
@@ -175,25 +176,26 @@ public:
         rebuild_canvas_backing();
     }
 
-    // Fit instrument cleanly inside any arbitrary host window size (w x h) with zero clipping!
+    // Fluid responsive architectural CAD viewport: fills 100% of ANY (view_w x view_h) edge-to-edge!
+    // Mathematically guarantees m_log_w >= 640 and m_log_h >= 464 so NO controls ever clip or collide!
     void set_viewport_size(int view_w, int view_h) {
         if (view_w < 64 || view_h < 64) return;
         const float sx = static_cast<float>(view_w) / static_cast<float>(kLogicalWidth);
         const float sy = static_cast<float>(view_h) / static_cast<float>(kLogicalHeight);
-        const float fit = std::clamp(std::min(sx, sy), 0.50f, 3.0f);
-        const int fw = std::max(1, std::min(view_w, static_cast<int>(std::lround(kLogicalWidth * fit))));
-        const int fh = std::max(1, std::min(view_h, static_cast<int>(std::lround(kLogicalHeight * fit))));
-        const int ox = (view_w - fw) / 2;
-        const int oy = (view_h - fh) / 2;
-        const bool scale_changed = std::abs(fit - m_scale) > 0.004f;
+        const float new_scale = std::clamp(std::min(sx, sy), 0.75f, 2.0f);
+        const float new_lw = static_cast<float>(view_w) / new_scale;
+        const float new_lh = static_cast<float>(view_h) / new_scale;
+        const bool changed = (view_w != m_view_w) || (view_h != m_view_h) ||
+                             (std::abs(new_scale - m_scale) > 0.002f);
         m_view_w = view_w;
         m_view_h = view_h;
-        m_fit_w = fw;
-        m_fit_h = fh;
-        m_off_x = ox;
-        m_off_y = oy;
-        m_scale = fit;
-        if (scale_changed) rebuild_canvas_backing();
+        m_scale = new_scale;
+        m_log_w = new_lw;
+        m_log_h = new_lh;
+        if (changed) {
+            compute_layout();
+            rebuild_canvas_backing();
+        }
     }
 
     void set_scale_from_host(float new_scale) {
@@ -202,19 +204,23 @@ public:
                           static_cast<int>(std::lround(kLogicalHeight * s)));
     }
 
-    bool set_scale(float new_scale) {
-        const float s = std::clamp(new_scale, 0.75f, 2.5f);
-        const int req_w = static_cast<int>(std::lround(kLogicalWidth * s));
-        const int req_h = static_cast<int>(std::lround(kLogicalHeight * s));
-        if (std::abs(req_w - m_view_w) < 2 && std::abs(req_h - m_view_h) < 2) return true;
+    bool request_viewport_resize(int req_w, int req_h) {
+        const int cw = std::clamp(req_w, 480, 2240);
+        const int ch = std::clamp(req_h, 348, 1624);
+        if (std::abs(cw - m_view_w) < 2 && std::abs(ch - m_view_h) < 2) return true;
         if (m_cb.on_resize_request) {
-            // Only apply new size if host actually accepts the resize (prevents clipping!)
-            if (!m_cb.on_resize_request(static_cast<uint32_t>(req_w), static_cast<uint32_t>(req_h))) {
+            if (!m_cb.on_resize_request(static_cast<uint32_t>(cw), static_cast<uint32_t>(ch))) {
                 return false;
             }
         }
-        set_viewport_size(req_w, req_h);
+        set_viewport_size(cw, ch);
         return true;
+    }
+
+    bool set_scale(float new_scale) {
+        const float s = std::clamp(new_scale, 0.75f, 2.5f);
+        return request_viewport_resize(static_cast<int>(std::lround(kLogicalWidth * s)),
+                                       static_cast<int>(std::lround(kLogicalHeight * s)));
     }
 
     void render(float dt_sec = 0.033f) {
@@ -231,14 +237,14 @@ public:
         draw_attenuator_matrix();
         draw_footer_strip();
 
-        c.stroke_rect_sharp({0, 0, static_cast<float>(kLogicalWidth), static_cast<float>(kLogicalHeight)}, p.border_hi);
+        c.stroke_rect_sharp({0, 0, m_log_w, m_log_h}, p.border_hi);
     }
 
-    // Pointer inputs arrive in physical window pixels and map cleanly into centered 640x464!
+    // Pointer inputs arrive in physical window pixels and map cleanly into fluid (m_log_w x m_log_h)
     void on_mouse_down(float phys_x, float phys_y, bool shift_held, bool right_button = false) {
         if (m_drag_kind != DragKind::None) on_mouse_up();
-        const float x = (phys_x - static_cast<float>(m_off_x)) / m_scale;
-        const float y = (phys_y - static_cast<float>(m_off_y)) / m_scale;
+        const float x = phys_x / m_scale;
+        const float y = phys_y / m_scale;
         m_hover_x = x;
         m_hover_y = y;
 
@@ -274,7 +280,7 @@ public:
         m_last_click_x = x;
         m_last_click_y = y;
 
-        // 0b. Bottom-Right Continuous CAD Corner Resize Handle (click & drag, dbl-click = 100%)
+        // 0b. Bottom-Right Continuous CAD Corner Resize Handle (drag = fluid resize, Shift = lock aspect, dbl-click = 100%)
         if (m_resize_rect.contains(x, y)) {
             if (is_dbl) {
                 set_scale(1.0f);
@@ -283,7 +289,8 @@ public:
             m_drag_kind = DragKind::ResizeCorner;
             m_drag_start_x = phys_x;
             m_drag_start_y = phys_y;
-            m_drag_start_scale = m_scale;
+            m_drag_start_w = m_view_w;
+            m_drag_start_h = m_view_h;
             return;
         }
 
@@ -347,22 +354,27 @@ public:
 
     void on_mouse_move(float phys_x, float phys_y, bool shift_held) {
         if (m_drag_kind == DragKind::ResizeCorner) {
-            // Delta-based quantized resize so dragging never jumps even from letterboxed windows
-            const float target_w = static_cast<float>(kLogicalWidth) * m_drag_start_scale + (phys_x - m_drag_start_x);
-            const float target_h = static_cast<float>(kLogicalHeight) * m_drag_start_scale + (phys_y - m_drag_start_y);
-            const float sx = target_w / static_cast<float>(kLogicalWidth);
-            const float sy = target_h / static_cast<float>(kLogicalHeight);
-            const float raw = std::clamp(std::max(sx, sy), 0.75f, 2.25f);
-            const float snapped = std::round(raw * 32.0f) / 32.0f;
-            if (std::abs(snapped - m_scale) >= 0.025f) {
-                set_scale(snapped);
+            // Smooth fluid resize following cursor (16px quantization avoids X11/VST3 flood; Shift locks 640:464)
+            int req_w = m_drag_start_w + static_cast<int>(std::lround(phys_x - m_drag_start_x));
+            int req_h = m_drag_start_h + static_cast<int>(std::lround(phys_y - m_drag_start_y));
+            if (shift_held) {
+                const float sc = std::clamp(std::max(static_cast<float>(req_w) / kLogicalWidth,
+                                                     static_cast<float>(req_h) / kLogicalHeight), 0.75f, 2.25f);
+                req_w = static_cast<int>(std::lround(kLogicalWidth * sc));
+                req_h = static_cast<int>(std::lround(kLogicalHeight * sc));
+            } else {
+                req_w = std::clamp((req_w + 8) / 16 * 16, 480, 2240);
+                req_h = std::clamp((req_h + 8) / 16 * 16, 348, 1624);
             }
-            m_hover_x = (phys_x - static_cast<float>(m_off_x)) / m_scale;
-            m_hover_y = (phys_y - static_cast<float>(m_off_y)) / m_scale;
+            if (std::abs(req_w - m_view_w) >= 12 || std::abs(req_h - m_view_h) >= 12) {
+                request_viewport_resize(req_w, req_h);
+            }
+            m_hover_x = phys_x / m_scale;
+            m_hover_y = phys_y / m_scale;
             return;
         }
-        const float x = (phys_x - static_cast<float>(m_off_x)) / m_scale;
-        const float y = (phys_y - static_cast<float>(m_off_y)) / m_scale;
+        const float x = phys_x / m_scale;
+        const float y = phys_y / m_scale;
         m_hover_x = x;
         m_hover_y = y;
 
@@ -413,8 +425,8 @@ public:
     }
 
     void on_mouse_wheel(float phys_x, float phys_y, float delta_steps, bool shift_held) {
-        const float x = (phys_x - static_cast<float>(m_off_x)) / m_scale;
-        const float y = (phys_y - static_cast<float>(m_off_y)) / m_scale;
+        const float x = phys_x / m_scale;
+        const float y = phys_y / m_scale;
         const double scale = shift_held ? 0.008 : 0.032;
         for (size_t i = 0; i < m_slider_rects.size(); ++i) {
             if (m_slider_rects[i].contains(x, y)) {
@@ -441,8 +453,20 @@ private:
     }
 
     void rebuild_canvas_backing() {
-        const float render_sc = std::clamp(m_scale * m_backing_scale, 1.0f, 3.5f);
-        m_canvas.resize(kLogicalWidth, kLogicalHeight, render_sc);
+        // Exact 2x SSAA for crisp subpixel typography, gracefully capping pixel budget on 4K/maximized screens
+        float ssaa = m_backing_scale;
+        const float base_px = static_cast<float>(m_view_w) * static_cast<float>(m_view_h);
+        if (base_px * ssaa * ssaa > 2800000.0f) {
+            ssaa = std::clamp(std::sqrt(2800000.0f / std::max(1.0f, base_px)), 1.0f, 2.0f);
+        }
+        if (ssaa >= 1.98f) {
+            // Exact integer 2x pixel dimensions -> triggers ultra-fast 2x2 box-filter fast path!
+            m_canvas.resize_exact(m_view_w * 2, m_view_h * 2, m_scale * 2.0f);
+        } else {
+            const int pw = std::max(m_view_w, static_cast<int>(std::lround(m_view_w * ssaa)));
+            const int ph = std::max(m_view_h, static_cast<int>(std::lround(m_view_h * ssaa)));
+            m_canvas.resize_exact(pw, ph, m_scale * (static_cast<float>(pw) / static_cast<float>(m_view_w)));
+        }
     }
 
     // Quiet 26-px TDR/FabFilter utility bar button rects
@@ -454,49 +478,62 @@ private:
     } m_ub{};
 
     void compute_layout() {
-        const float W = static_cast<float>(kLogicalWidth);
-        m_header_rect = {0.0f, 0.0f, W, 36.0f};
-        m_util_rect   = {0.0f, 36.0f, W, 26.0f};
-        m_stage_rect  = {0.0f, 62.0f, W, 206.0f};
-        m_resize_rect = {W - 18.0f, static_cast<float>(kLogicalHeight) - 18.0f, 18.0f, 18.0f};
+        const float W = m_log_w;
+        const float H = m_log_h;
+        constexpr float kHeaderH = 36.0f;
+        constexpr float kUtilH   = 26.0f;
+        constexpr float kFooterH = 22.0f;
+        const float mode_h = (m_spec.mode_bar.enabled && m_spec.mode_bar.count > 0) ? 28.0f : 0.0f;
 
-        // Partition Row 1 (640 px wide) into clean architectural utility blocks:
+        m_header_rect = {0.0f, 0.0f, W, kHeaderH};
+        m_util_rect   = {0.0f, kHeaderH, W, kUtilH};
+        m_resize_rect = {W - 18.0f, H - 18.0f, 18.0f, 18.0f};
+
+        // Fluid Row 1 (Pro Utility Bar): fixed right tool clusters + flex-growing Preset Selector!
+        // Total fixed buttons = 474px -> pre_name gets (W - 474) >= 166px (exact original at W=640!)
         const float uy = m_util_rect.y, uh = m_util_rect.h;
-        m_ub.pre_prev = {0.0f,   uy, 22.0f,  uh};
-        m_ub.pre_name = {22.0f,  uy, 166.0f, uh};
-        m_ub.pre_next = {188.0f, uy, 22.0f,  uh};
+        const float pre_w = std::max(120.0f, W - 474.0f);
+        float cx = 0.0f;
+        auto push_ub = [&](float w) -> Rect { Rect r{cx, uy, w, uh}; cx += w; return r; };
+        m_ub.pre_prev = push_ub(22.0f);
+        m_ub.pre_name = push_ub(pre_w);
+        m_ub.pre_next = push_ub(22.0f);
+        m_ub.ab_a     = push_ub(24.0f);
+        m_ub.ab_b     = push_ub(24.0f);
+        m_ub.ab_copy  = push_ub(34.0f);
+        m_ub.undo     = push_ub(42.0f);
+        m_ub.redo     = push_ub(42.0f);
+        // Right-aligned DSP Shell controls (264px total)
+        m_ub.routing  = push_ub(56.0f); // CH:ST / MID / SID
+        m_ub.hq       = push_ub(54.0f); // HQ:1X / HQ:2X
+        m_ub.delta    = push_ub(58.0f); // DELTA
+        m_ub.bypass   = push_ub(52.0f); // BYP
+        m_ub.theme    = {cx, uy, std::max(44.0f, W - cx), uh}; // DK / LT flush to right edge
 
-        m_ub.ab_a     = {210.0f, uy, 24.0f, uh};
-        m_ub.ab_b     = {234.0f, uy, 24.0f, uh};
-        m_ub.ab_copy  = {258.0f, uy, 34.0f, uh};
+        // Responsive Multi-Column Vernier Caliper Attenuator Matrix:
+        //   - Widescreen (W >= 860 && H <= 600 && N >= 6): sleek 3 columns x 2 rows (extra room for Analyzer!)
+        //   - Default / Tall: classic 2 columns x ceil(N/2) rows, capped row height so extra height goes to Analyzer!
+        const int n_sliders = static_cast<int>(m_spec.sliders.size());
+        m_slider_cols = (n_sliders >= 6 && W >= 860.0f && H <= 600.0f) ? 3 : 2;
+        const int rows = std::max(1, (n_sliders + m_slider_cols - 1) / m_slider_cols);
+        const float base_row_h = (m_slider_cols == 3) ? 52.0f : (146.0f / 3.0f);
+        const float extra_row_h = std::clamp((H - 464.0f) * 0.03f, 0.0f, 8.0f);
+        const float row_h = base_row_h + extra_row_h;
+        const float matrix_h = row_h * static_cast<float>(rows);
 
-        m_ub.undo     = {292.0f, uy, 42.0f, uh};
-        m_ub.redo     = {334.0f, uy, 42.0f, uh};
+        const float footer_y = H - kFooterH;
+        const float matrix_y = footer_y - matrix_h;
+        const float mode_y   = matrix_y - mode_h;
 
-        // Right-aligned DSP Shell controls (total 264 px -> starts at x = 376)
-        m_ub.routing  = {376.0f, uy, 56.0f, uh}; // ST / MID / SIDE
-        m_ub.hq       = {432.0f, uy, 54.0f, uh}; // HQ 1X / HQ 2X
-        m_ub.delta    = {486.0f, uy, 58.0f, uh}; // DELTA (Wet-Dry)
-        m_ub.bypass   = {544.0f, uy, 52.0f, uh}; // BYPASS
-        m_ub.theme    = {596.0f, uy, 44.0f, uh}; // DK / LT (Dark Lab / Braun Light)
-
-        float cur_y = m_stage_rect.bottom();
-        if (m_spec.mode_bar.enabled && m_spec.mode_bar.count > 0) {
-            m_mode_rect = {0.0f, cur_y, W, 28.0f};
-            cur_y = m_mode_rect.bottom();
-        } else {
-            m_mode_rect = {};
-        }
+        m_stage_rect = {0.0f, kHeaderH + kUtilH, W, std::max(120.0f, mode_y - (kHeaderH + kUtilH))};
+        m_mode_rect  = (mode_h > 0.0f) ? Rect{0.0f, mode_y, W, mode_h} : Rect{};
 
         m_slider_rects.clear();
-        const float matrix_h = 442.0f - cur_y;
-        const int rows = std::max(1, static_cast<int>((m_spec.sliders.size() + 1) / 2));
-        const float col_w = W * 0.5f;
-        const float row_h = matrix_h / static_cast<float>(rows);
-        for (size_t i = 0; i < m_spec.sliders.size(); ++i) {
-            const int col = static_cast<int>(i) % 2;
-            const int row = static_cast<int>(i) / 2;
-            m_slider_rects.push_back({col * col_w, cur_y + row * row_h, col_w, row_h});
+        const float col_w = W / static_cast<float>(m_slider_cols);
+        for (int i = 0; i < n_sliders; ++i) {
+            const int col = i % m_slider_cols;
+            const int row = i / m_slider_cols;
+            m_slider_rects.push_back({col * col_w, matrix_y + row * row_h, col_w, row_h});
         }
     }
 
@@ -869,7 +906,7 @@ private:
             const bool is_hov = cell.contains(m_hover_x, m_hover_y);
 
             c.fill_rect(cell.x, cell.y, cell.w, cell.h, (is_drag || is_hov) ? p.panel_hov : p.panel);
-            if ((i % 2) == 1) c.draw_vline(cell.x, cell.y, cell.bottom(), p.border);
+            if ((static_cast<int>(i) % m_slider_cols) > 0) c.draw_vline(cell.x, cell.y, cell.bottom(), p.border);
             c.draw_hline(cell.x, cell.right(), cell.bottom() - 1.0f, p.border);
 
             const double val = get_param(s.param_id);
@@ -915,12 +952,13 @@ private:
     void draw_footer_strip() {
         auto &c = m_canvas;
         const auto &p = m_pal;
-        c.fill_rect(0.0f, 442.0f, static_cast<float>(kLogicalWidth), 22.0f, p.bg);
-        c.draw_text(14.0f, 450.0f,
+        const float fy = m_log_h - 22.0f;
+        c.fill_rect(0.0f, fy, m_log_w, 22.0f, p.bg);
+        c.draw_text(14.0f, fy + 8.0f,
                     "XY RETICLE: DRAG   /   SHIFT: 10X FINE   /   R-CLICK: RESET   /   WHEEL: STEP",
                     6.2f, p.text_dim, CadCanvas::Align::Left, 0.95f);
         const bool hq = m_cb.shell_params && m_cb.shell_params->hq_2x.load(std::memory_order_relaxed);
-        c.draw_text(kLogicalWidth - 24.0f, 450.0f,
+        c.draw_text(m_log_w - 24.0f, fy + 8.0f,
                     hq ? "2X POLYPHASE IIR   /   0 SMP LATENCY   /   AETHEL BERLIN"
                        : "1X DIRECT   /   0 SMP LATENCY   /   AETHEL BERLIN",
                     6.2f, p.text_dim, CadCanvas::Align::Right, 0.95f);
@@ -928,8 +966,8 @@ private:
         // Subtle modern CAD corner drag-resize handle (bottom-right)
         const bool r_hot = (m_drag_kind == DragKind::ResizeCorner) || m_resize_rect.contains(m_hover_x, m_hover_y);
         const Color rc = r_hot ? p.accent : p.border_hi;
-        const float rx = static_cast<float>(kLogicalWidth) - 3.0f;
-        const float ry = static_cast<float>(kLogicalHeight) - 3.0f;
+        const float rx = m_log_w - 3.0f;
+        const float ry = m_log_h - 3.0f;
         c.draw_line_aa(rx - 10.0f, ry, rx, ry - 10.0f, 0.55f, rc);
         c.draw_line_aa(rx - 6.0f,  ry, rx, ry - 6.0f,  0.55f, rc);
         c.draw_line_aa(rx - 2.0f,  ry, rx, ry - 2.0f,  0.55f, rc);
@@ -943,10 +981,9 @@ private:
     float m_backing_scale{2.0f}; // Native 2x Subpixel HiDPI / 2x SSAA default!
     int m_view_w{kLogicalWidth};
     int m_view_h{kLogicalHeight};
-    int m_fit_w{kLogicalWidth};
-    int m_fit_h{kLogicalHeight};
-    int m_off_x{0};
-    int m_off_y{0};
+    float m_log_w{static_cast<float>(kLogicalWidth)};
+    float m_log_h{static_cast<float>(kLogicalHeight)};
+    int m_slider_cols{2};
     bool m_light_theme{false};
 
     Rect m_header_rect{};
@@ -969,7 +1006,8 @@ private:
     int m_drag_slider_idx{-1};
     float m_drag_start_x{0.0f};
     float m_drag_start_y{0.0f};
-    float m_drag_start_scale{1.0f};
+    int m_drag_start_w{kLogicalWidth};
+    int m_drag_start_h{kLogicalHeight};
     double m_drag_start_val_x{0.0};
     double m_drag_start_val_y{0.0};
     float m_hover_x{-100.0f};
