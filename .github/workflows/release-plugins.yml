@@ -1,0 +1,231 @@
+name: Cross-Platform DAW Plugin Suite Release (Aethel Liquid ODE + Aethel BETON)
+
+on:
+  push:
+    tags:
+      - "plugin-v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. plugin-v1.0.0)"
+        required: false
+        default: "plugin-v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Linux x64 (VST3 + CLAP + LV2)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Fetch CLAP, clap-wrapper, VST3 SDK
+        run: |
+          git clone --depth 1 --branch 1.2.11 https://github.com/free-audio/clap.git third_party/clap
+          git clone --depth 1 https://github.com/free-audio/clap-wrapper.git third_party/clap-wrapper
+          git clone --depth 1 --branch v3.8.0_build_66 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git third_party/vst3sdk
+
+      - name: Run DSP & Parameter Matrix Verification (Shell + ODE + BETON)
+        run: |
+          g++ -O2 -std=c++20 -Iinclude -I. tests/test_dsp_shell.cpp -o test_dsp_shell && ./test_dsp_shell
+          g++ -O2 -std=c++20 -Iinclude -I. tests/test_liquid_ode_plugin.cpp -o test_liquid_ode_plugin && ./test_liquid_ode_plugin
+          g++ -O2 -std=c++20 -Iinclude -I. tests/test_beton_plugin.cpp -o test_beton_plugin && ./test_beton_plugin
+
+      - name: Configure & Build Linux Plugins
+        run: |
+          cmake -S . -B build-linux-plugins -DCMAKE_BUILD_TYPE=Release \
+            -DAUDIO_CORE_BUILD_GUI=OFF \
+            -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
+            -DBUILD_STANDALONE_PLUGINS=ON
+          cmake --build build-linux-plugins \
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_beton_all aethel_beton_lv2 --parallel
+
+      - name: Package Linux Release ZIPs
+        run: |
+          ASSETS="build-linux-plugins/plugins/assets"
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-BETON|Aethel BETON|aethel_beton.lv2"; do
+            IFS="|" read -r slug prod lv2 <<< "$pair"
+            STAGE="dist/${slug}-Linux-x64"
+            mkdir -p "$STAGE/VST3" "$STAGE/CLAP" "$STAGE/LV2"
+            cp -r "$ASSETS/${prod}.vst3" "$STAGE/VST3/"
+            cp "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
+            cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
+            cat <<EOF > "$STAGE/README_INSTALL.txt"
+          ${prod} v1.0 — Linux x64 (VST3 / CLAP / LV2)
+          by Aethel Audio (Berlin)
+
+          INSTALL:
+          - VST3 -> copy "VST3/${prod}.vst3" to ~/.vst3/
+          - CLAP -> copy "CLAP/${prod}.clap" to ~/.clap/
+          - LV2  -> copy "LV2/${lv2}" to ~/.lv2/
+          EOF
+            (cd dist && zip -r "${slug}-Linux-x64.zip" "${slug}-Linux-x64")
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aethel-Plugins-Linux-x64
+          path: dist/*-Linux-x64.zip
+
+  build-windows:
+    name: Windows x64 (VST3 + CLAP + LV2)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Fetch CLAP, clap-wrapper, VST3 SDK
+        run: |
+          git clone --depth 1 --branch 1.2.11 https://github.com/free-audio/clap.git third_party/clap
+          git clone --depth 1 https://github.com/free-audio/clap-wrapper.git third_party/clap-wrapper
+          git clone --depth 1 --branch v3.8.0_build_66 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git third_party/vst3sdk
+
+      - name: Configure & Build Windows Plugins
+        run: |
+          cmake -S . -B build-win-plugins -A x64 `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DSMTG_USE_STATIC_CRT=ON `
+            -DAUDIO_CORE_BUILD_GUI=OFF `
+            -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON `
+            -DBUILD_STANDALONE_PLUGINS=ON
+          cmake --build build-win-plugins --config Release `
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_beton_all aethel_beton_lv2 --parallel
+
+      - name: Package Windows Release ZIPs
+        run: |
+          $pairs = @(
+            @{ slug = "Aethel-Liquid-ODE"; prod = "Aethel Liquid ODE"; lv2 = "aethel_liquid_ode.lv2" },
+            @{ slug = "Aethel-BETON";      prod = "Aethel BETON";      lv2 = "aethel_beton.lv2" }
+          )
+          foreach ($p in $pairs) {
+            $stage = "dist\$($p.slug)-Windows-x64"
+            New-Item -ItemType Directory -Force -Path "$stage\VST3", "$stage\CLAP", "$stage\LV2" | Out-Null
+            $vst3 = Get-ChildItem -Path "build-win-plugins\plugins\assets" -Recurse -Filter "$($p.prod).vst3" | Select-Object -First 1
+            Copy-Item -Recurse $vst3.FullName "$stage\VST3\"
+            $clap = Get-ChildItem -Path "build-win-plugins\plugins\assets" -Recurse -Filter "$($p.prod).clap" | Select-Object -First 1
+            Copy-Item $clap.FullName "$stage\CLAP\"
+            $lv2 = Get-ChildItem -Path "build-win-plugins\plugins\assets" -Recurse -Directory -Filter $p.lv2 | Select-Object -First 1
+            Copy-Item -Recurse $lv2.FullName "$stage\LV2\"
+            @"
+          $($p.prod) v1.0 — Windows x64 (VST3 / CLAP / LV2)
+          by Aethel Audio (Berlin)
+
+          INSTALL:
+          - VST3 -> copy "VST3\$($p.prod).vst3" to C:\Program Files\Common Files\VST3\
+          - CLAP -> copy "CLAP\$($p.prod).clap" to C:\Program Files\Common Files\CLAP\
+          - LV2  -> copy "LV2\$($p.lv2)" to C:\Program Files\Common Files\LV2\
+          "@ | Set-Content -Path "$stage\README_INSTALL.txt" -Encoding UTF8
+            Compress-Archive -Path $stage -DestinationPath "dist\$($p.slug)-Windows-x64.zip" -Force
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aethel-Plugins-Windows-x64
+          path: dist/*-Windows-x64.zip
+
+  build-macos:
+    name: macOS Universal arm64+x86_64 (AUv2 + VST3 + CLAP + LV2)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Fetch CLAP, clap-wrapper, VST3 SDK & Apple AudioUnitSDK
+        run: |
+          git clone --depth 1 --branch 1.2.11 https://github.com/free-audio/clap.git third_party/clap
+          git clone --depth 1 https://github.com/free-audio/clap-wrapper.git third_party/clap-wrapper
+          git clone --depth 1 --branch v3.8.0_build_66 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git third_party/vst3sdk
+          git clone --depth 1 --branch AudioUnitSDK-1.1.0 https://github.com/apple/AudioUnitSDK.git third_party/AudioUnitSDK
+
+      - name: Run DSP & Parameter Matrix Verification (Shell + ODE + BETON)
+        run: |
+          clang++ -O2 -std=c++20 -Iinclude -I. tests/test_dsp_shell.cpp -o test_dsp_shell && ./test_dsp_shell
+          clang++ -O2 -std=c++20 -Iinclude -I. tests/test_liquid_ode_plugin.cpp -o test_liquid_ode_plugin && ./test_liquid_ode_plugin
+          clang++ -O2 -std=c++20 -Iinclude -I. tests/test_beton_plugin.cpp -o test_beton_plugin && ./test_beton_plugin
+
+      - name: Configure & Build macOS Universal Plugins (AUv2 + VST3 + CLAP + LV2)
+        run: |
+          cmake -S . -B build-mac-plugins -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DAUDIO_CORE_BUILD_GUI=OFF \
+            -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
+            -DBUILD_STANDALONE_PLUGINS=ON
+          cmake --build build-mac-plugins \
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_beton_all aethel_beton_lv2 --parallel
+
+      - name: Ad-Hoc Sign & Package macOS Universal Release ZIPs
+        run: |
+          ASSETS="build-mac-plugins/plugins/assets"
+          ls -la "$ASSETS"
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-BETON|Aethel BETON|aethel_beton.lv2"; do
+            IFS="|" read -r slug prod lv2 <<< "$pair"
+            for ext in component vst3 clap; do
+              if [ -e "$ASSETS/${prod}.${ext}" ]; then
+                codesign --force --deep --sign - "$ASSETS/${prod}.${ext}"
+              fi
+            done
+            if [ -e "$ASSETS/${lv2}" ]; then
+              codesign --force --deep --sign - "$ASSETS/${lv2}"
+            fi
+            STAGE="dist/${slug}-macOS-Universal"
+            mkdir -p "$STAGE/AU" "$STAGE/VST3" "$STAGE/CLAP" "$STAGE/LV2"
+            cp -r "$ASSETS/${prod}.component" "$STAGE/AU/"
+            cp -r "$ASSETS/${prod}.vst3" "$STAGE/VST3/"
+            cp -r "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
+            cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
+            cat <<EOF > "$STAGE/README_INSTALL.txt"
+          ${prod} v1.0 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
+          by Aethel Audio (Berlin)
+
+          INSTALL:
+          - AU (Logic Pro / GarageBand) -> copy "AU/${prod}.component" to ~/Library/Audio/Plug-Ins/Components/
+          - VST3 -> copy "VST3/${prod}.vst3" to ~/Library/Audio/Plug-Ins/VST3/
+          - CLAP -> copy "CLAP/${prod}.clap" to ~/Library/Audio/Plug-Ins/CLAP/
+          - LV2  -> copy "LV2/${lv2}" to ~/Library/Audio/Plug-Ins/LV2/
+
+          UNSIGNED INDIE BUILD NOTE (macOS Gatekeeper):
+          If macOS warns that the developer cannot be verified, run once in Terminal:
+            xattr -cr ~/Library/Audio/Plug-Ins/Components/"${prod}.component" \\
+                      ~/Library/Audio/Plug-Ins/VST3/"${prod}.vst3" \\
+                      ~/Library/Audio/Plug-Ins/CLAP/"${prod}.clap"
+          EOF
+            (cd dist && zip -r "${slug}-macOS-Universal.zip" "${slug}-macOS-Universal")
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aethel-Plugins-macOS-Universal
+          path: dist/*-macOS-Universal.zip
+
+  publish-release:
+    needs: [build-linux, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Assemble Per-Plugin All-Platform ZIPs & Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
+          mkdir -p release-files
+          cp artifacts/*/*.zip release-files/
+          (cd release-files && zip -r Aethel-Liquid-ODE-All-Platforms.zip Aethel-Liquid-ODE-*.zip)
+          (cd release-files && zip -r Aethel-BETON-All-Platforms.zip Aethel-BETON-*.zip)
+          gh release create "$TAG" release-files/*.zip \
+            --title "Aethel Audio Plugin Suite $TAG (AUv2 / VST3 / CLAP / LV2)" \
+            --notes "Aethel Liquid ODE (CAT.P01) + Aethel BETON (CAT.P02) with shared Anti-Skeuomorphic CAD UI — Linux x64, Windows x64, macOS Universal." \
+            --latest || gh release upload "$TAG" release-files/*.zip --clobber

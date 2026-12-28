@@ -1,0 +1,17 @@
+build*/
+dist/
+third_party/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.clap
+*.vst3/
+*.component/
+*.lv2/
+.DS_Store
+Thumbs.db
+test_dsp_shell
+test_liquid_ode_plugin
+test_beton_plugin
