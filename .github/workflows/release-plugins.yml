@@ -178,15 +178,17 @@ jobs:
                 codesign --force --deep --sign - "$ASSETS/${prod}.${ext}"
               fi
             done
-            if [ -e "$ASSETS/${lv2}" ]; then
-              codesign --force --deep --sign - "$ASSETS/${lv2}"
-            fi
+            for dylib in "$ASSETS/${lv2}"/*.dylib; do
+              if [ -f "$dylib" ]; then
+                codesign --force --sign - "$dylib"
+              fi
+            done
             STAGE="dist/${slug}-macOS-Universal"
             mkdir -p "$STAGE/AU" "$STAGE/VST3" "$STAGE/CLAP" "$STAGE/LV2"
-            cp -r "$ASSETS/${prod}.component" "$STAGE/AU/"
-            cp -r "$ASSETS/${prod}.vst3" "$STAGE/VST3/"
-            cp -r "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
-            cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
+            [ -e "$ASSETS/${prod}.component" ] && cp -r "$ASSETS/${prod}.component" "$STAGE/AU/"
+            [ -e "$ASSETS/${prod}.vst3" ]      && cp -r "$ASSETS/${prod}.vst3" "$STAGE/VST3/"
+            [ -e "$ASSETS/${prod}.clap" ]      && cp -r "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
+            [ -e "$ASSETS/${lv2}" ]            && cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
             cat <<EOF > "$STAGE/README_INSTALL.txt"
           ${prod} v1.0 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
