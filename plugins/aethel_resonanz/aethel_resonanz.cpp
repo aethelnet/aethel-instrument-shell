@@ -302,6 +302,7 @@ void res_flush(const clap_plugin_t *plugin, const clap_input_events_t *in, const
     if (plug->state_dirty.exchange(false, std::memory_order_acq_rel) || !plug->active) {
         plug->snap_smoothed();
     }
+    plug->dsp.publish_telemetry(plug->telemetry, plug->midi_chord, 0.0f, 0.0f);
 }
 
 static const clap_plugin_params_t s_res_params = {
@@ -406,6 +407,9 @@ static const clap_plugin_state_t s_res_state = {res_state_save, res_state_load};
 
 uint32_t res_latency_get(const clap_plugin_t *) { return 0; }
 static const clap_plugin_latency_t s_res_latency = {res_latency_get};
+
+uint32_t res_tail_get(const clap_plugin_t *) { return UINT32_MAX; }
+static const clap_plugin_tail_t s_res_tail = {res_tail_get};
 
 // ============================================================================
 // Anti-Skeuomorphic Laboratory CAD UI — Analytical Modal Comb + MIDI Chord HUD
@@ -882,6 +886,7 @@ const void *res_get_extension(const clap_plugin_t *, const char *id) {
     if (!std::strcmp(id, CLAP_EXT_PARAMS))           return &s_res_params;
     if (!std::strcmp(id, CLAP_EXT_STATE))            return &s_res_state;
     if (!std::strcmp(id, CLAP_EXT_LATENCY))          return &s_res_latency;
+    if (!std::strcmp(id, CLAP_EXT_TAIL))             return &s_res_tail;
     if (!std::strcmp(id, CLAP_EXT_GUI))              return &s_res_gui;
     if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT))    return &s_res_timer;
     if (!std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT)) return &s_res_fd;
