@@ -1,0 +1,23 @@
+Aethel Instrument Shell — Dual Licensing Notice
+Copyright (c) 2026 Niklas Herlyn / Aethel Audio (Berlin). All rights reserved.
+
+1. Open Framework & Free Plugins (GNU GPLv3):
+   - plugins/aethel_cad_ui/
+   - plugins/aethel_liquid_ode/ (P01 · Aethel Liquid ODE)
+   - plugins/aethel_resonanz/   (P02 · Aethel RESONANZ)
+   - include/audio_core/
+   These directories are licensed under the GNU General Public License v3.0
+   (https://www.gnu.org/licenses/gpl-3.0.en.html). You may study, modify, and
+   build them for personal or GPLv3-compatible use. Closed-source commercial
+   redistribution requires a separate commercial license from Aethel Audio.
+
+2. Commercial Flagship Plugins (Source-Available / All Rights Reserved):
+   - plugins/aethel_zerfall/    (P03 · Aethel ZERFALL)
+   Source code is published for transparency and personal study only. You may
+   NOT redistribute binaries, bundle, resell, or use this code in derivative
+   products without a commercial license. Official pre-built binaries for
+   macOS Universal (AUv2/VST3/CLAP), Windows x64, and Linux x64 are available
+   exclusively via Aethel Audio (https://aethelnet.gumroad.com/).
+
+3. Third-Party SDKs (not included in this repository):
+   - CLAP SDK (MIT), clap-wrapper (MIT), Steinberg VST3 SDK, Apple AudioUnitSDK.

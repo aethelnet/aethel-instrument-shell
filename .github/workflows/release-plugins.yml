@@ -219,19 +219,28 @@ jobs:
         with:
           path: artifacts
 
-      - name: Assemble Per-Plugin All-Platform ZIPs & Publish GitHub Release
+      - name: Assemble Public Free Release (P01+P02) & Private Store Bundle (P03 ZERFALL)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
-          mkdir -p release-files
-          cp artifacts/*/*.zip release-files/
-          (cd release-files && zip -r Aethel-Liquid-ODE-All-Platforms.zip Aethel-Liquid-ODE-*.zip)
-          (cd release-files && zip -r Aethel-RESONANZ-All-Platforms.zip Aethel-RESONANZ-*.zip)
-          (cd release-files && zip -r Aethel-ZERFALL-All-Platforms.zip Aethel-ZERFALL-*.zip)
-          (cd release-files && zip -r Aethel-Lab-Duo-P01-P02-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip)
-          gh release create "$TAG" release-files/*.zip \
+          mkdir -p public-release paid-store
+          cp artifacts/*/Aethel-Liquid-ODE-*.zip public-release/
+          cp artifacts/*/Aethel-RESONANZ-*.zip public-release/
+          cp artifacts/*/Aethel-ZERFALL-*.zip paid-store/
+          (cd public-release && zip -r Aethel-Liquid-ODE-All-Platforms.zip Aethel-Liquid-ODE-*.zip)
+          (cd public-release && zip -r Aethel-RESONANZ-All-Platforms.zip Aethel-RESONANZ-*.zip)
+          (cd public-release && zip -r Aethel-Lab-Duo-P01-P02-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip)
+          (cd paid-store && zip -r Aethel-ZERFALL-All-Platforms.zip Aethel-ZERFALL-*.zip)
+          gh release create "$TAG" public-release/*.zip \
             --repo "${{ github.repository }}" \
-            --title "Aethel Audio Plugin Suite $TAG (AUv2 / VST3 / CLAP / LV2)" \
-            --notes "P01 Aethel Liquid ODE + P02 Aethel RESONANZ + P03 Aethel ZERFALL with shared Anti-Skeuomorphic CAD UI & DSP Shell — Linux x64, Windows x64, macOS Universal." \
-            --latest || gh release upload "$TAG" release-files/*.zip --repo "${{ github.repository }}" --clobber
+            --title "Aethel Lab Launch Duo $TAG — P01 Liquid ODE + P02 RESONANZ (AUv2 / VST3 / CLAP / LV2)" \
+            --notes "Free & DRM-free release: P01 Aethel Liquid ODE + P02 Aethel RESONANZ with shared Anti-Skeuomorphic CAD UI & DSP Shell — Linux x64, Windows x64, macOS Universal." \
+            --latest || gh release upload "$TAG" public-release/*.zip --repo "${{ github.repository }}" --clobber
+
+      - name: Upload P03 Aethel ZERFALL Store Package (Workflow Artifact Only — Not Public Release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aethel-ZERFALL-Store-Upload-All-Platforms
+          path: paid-store/*.zip
+          retention-days: 30
