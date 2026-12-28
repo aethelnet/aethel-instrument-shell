@@ -51,6 +51,12 @@
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
     if (!_ui) return;
+    const int bw = static_cast<int>(std::lround(self.bounds.size.width));
+    const int bh = static_cast<int>(std::lround(self.bounds.size.height));
+    if (bw >= 64 && bh >= 64 && (bw != _ui->width() || bh != _ui->height())) {
+        _ui->set_viewport_size(bw, bh);
+        _ui->render(0.0f);
+    }
     const auto &cv = _ui->canvas();
     const int w = cv.width();
     const int h = cv.height();
@@ -67,12 +73,20 @@
 
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
     if (ctx && img) {
+        const auto &bg = _ui->palette().bg;
         CGContextSaveGState(ctx);
+        CGContextSetRGBFillColor(ctx, bg.r / 255.0, bg.g / 255.0, bg.b / 255.0, 1.0);
+        CGContextFillRect(ctx, self.bounds);
         CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-        // Un-flip for CGContextDrawImage since isFlipped == YES; draws native 2x Retina backing 1:1
+        // Un-flip for CGContextDrawImage since isFlipped == YES; draws native 2x Retina backing cleanly centered
         CGContextTranslateCTM(ctx, 0.0, self.bounds.size.height);
         CGContextScaleCTM(ctx, 1.0, -1.0);
-        CGContextDrawImage(ctx, self.bounds, img);
+        const CGRect dst = CGRectMake(
+            static_cast<CGFloat>(_ui->fit_off_x()),
+            self.bounds.size.height - static_cast<CGFloat>(_ui->fit_off_y() + _ui->fit_height()),
+            static_cast<CGFloat>(_ui->fit_width()),
+            static_cast<CGFloat>(_ui->fit_height()));
+        CGContextDrawImage(ctx, dst, img);
         CGContextRestoreGState(ctx);
     }
 
@@ -144,6 +158,7 @@ void *cocoa_create_view(void *parent_nsview, AethelCadUi *ui) {
     NSView *parent = (__bridge NSView *)parent_nsview;
     NSRect rect = NSMakeRect(0, 0, ui->width(), ui->height());
     AETHEL_COCOA_VIEW_CLASS *view = [[AETHEL_COCOA_VIEW_CLASS alloc] initWithFrame:rect ui:ui];
+    view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [parent addSubview:view];
     ui->render(0.0f);
     [view setNeedsDisplay:YES];

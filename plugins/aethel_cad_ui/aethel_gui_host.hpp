@@ -45,8 +45,8 @@ public:
     NativeWindowBridge(const clap_host_t *host, std::unique_ptr<AethelCadUi> ui)
         : m_host(host), m_ui(std::move(ui)) {
         if (m_ui) {
-            m_ui->set_resize_callback([this](uint32_t nw, uint32_t nh) {
-                this->resize_native(nw, nh);
+            m_ui->set_resize_callback([this](uint32_t nw, uint32_t nh) -> bool {
+                return this->resize_native(nw, nh);
             });
         }
     }
@@ -84,10 +84,9 @@ public:
     }
 
     bool set_size(uint32_t w, uint32_t h) {
-        if (!m_ui || w == 0 || h == 0) return false;
-        const float new_scale = std::clamp(static_cast<float>(w) / static_cast<float>(AethelCadUi::kLogicalWidth), 1.0f, 2.0f);
-        m_ui->set_scale_from_host(new_scale);
-        apply_os_window_size(static_cast<uint32_t>(m_ui->width()), static_cast<uint32_t>(m_ui->height()));
+        if (!m_ui || w < 64 || h < 64) return false;
+        m_ui->set_viewport_size(static_cast<int>(w), static_cast<int>(h));
+        apply_os_window_size(w, h);
         return true;
     }
 
@@ -95,30 +94,40 @@ public:
         if (m_ui) m_ui->set_backing_scale(std::max(1.5f, dpi));
     }
 
-    void resize_native(uint32_t nw, uint32_t nh) {
+    bool resize_native(uint32_t nw, uint32_t nh) {
+        bool accepted = false;
         if (m_host) {
             const auto *hgui = static_cast<const clap_host_gui_t *>(m_host->get_extension(m_host, CLAP_EXT_GUI));
             if (hgui && hgui->request_resize) {
-                hgui->request_resize(m_host, nw, nh);
+                accepted = hgui->request_resize(m_host, nw, nh);
             }
         }
-        apply_os_window_size(nw, nh);
+        if (accepted) {
+            m_resize_cooldown = 8; // Let host/WM finish resizing parent_win before polling XGetGeometry
+            m_ui->set_viewport_size(static_cast<int>(nw), static_cast<int>(nh));
+            apply_os_window_size(nw, nh);
+        }
+        return accepted;
     }
 
-    void apply_os_window_size(uint32_t nw, uint32_t nh) {
+    void apply_os_window_size(uint32_t nw, uint32_t nh, bool blit_now = true) {
 #if defined(_WIN32)
         if (m_hwnd) {
             SetWindowPos(m_hwnd, nullptr, 0, 0, static_cast<int>(nw), static_cast<int>(nh),
                          SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
-            InvalidateRect(m_hwnd, nullptr, FALSE);
+            if (blit_now) InvalidateRect(m_hwnd, nullptr, FALSE);
         }
 #elif defined(__APPLE__)
         if (m_cocoa_view) {
             cocoa_resize_view(m_cocoa_view, nw, nh);
-            cocoa_request_redraw(m_cocoa_view);
+            if (blit_now) cocoa_request_redraw(m_cocoa_view);
         }
 #else
         if (m_x11.dpy && m_x11.win && m_x11.XResizeWindow) {
+            if (static_cast<int>(nw) == m_x11.win_w && static_cast<int>(nh) == m_x11.win_h && m_x11.img) {
+                if (blit_now) render_and_blit_x11(0.0f);
+                return;
+            }
             m_x11.win_w = static_cast<int>(nw);
             m_x11.win_h = static_cast<int>(nh);
             m_x11.XResizeWindow(m_x11.dpy, m_x11.win, nw, nh);
@@ -134,7 +143,7 @@ public:
                 static_cast<unsigned int>(m_x11.XDefaultDepth(m_x11.dpy, scr)),
                 2, 0, reinterpret_cast<char *>(m_x11.blit_buf.data()),
                 nw, nh, 32, static_cast<int>(nw * 4u));
-            render_and_blit_x11(0.0f);
+            if (blit_now) render_and_blit_x11(0.0f);
         }
 #endif
     }
@@ -198,6 +207,8 @@ public:
         if (m_cocoa_view) cocoa_request_redraw(m_cocoa_view);
 #else
         pump_x11_events();
+        if (m_resize_cooldown > 0) --m_resize_cooldown;
+        else if (!m_ui->is_resizing()) sync_x11_parent_geometry();
         render_and_blit_x11(0.033f);
 #endif
     }
@@ -290,7 +301,15 @@ private:
                 GetClientRect(hwnd, &rc);
                 const int dw = std::max(1, static_cast<int>(rc.right - rc.left));
                 const int dh = std::max(1, static_cast<int>(rc.bottom - rc.top));
+                if (dw != self->m_ui->width() || dh != self->m_ui->height()) {
+                    self->m_ui->set_viewport_size(dw, dh);
+                    self->m_ui->render(0.0f);
+                }
                 const auto &cv = self->m_ui->canvas();
+                const auto &bg = self->m_ui->palette().bg;
+                HBRUSH br = CreateSolidBrush(RGB(bg.r, bg.g, bg.b));
+                FillRect(hdc, &rc, br);
+                DeleteObject(br);
                 BITMAPINFO bmi{};
                 bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
                 bmi.bmiHeader.biWidth = cv.width();
@@ -300,7 +319,8 @@ private:
                 bmi.bmiHeader.biCompression = BI_RGB;
                 SetStretchBltMode(hdc, HALFTONE);
                 SetBrushOrgEx(hdc, 0, 0, nullptr);
-                StretchDIBits(hdc, 0, 0, dw, dh,
+                StretchDIBits(hdc, self->m_ui->fit_off_x(), self->m_ui->fit_off_y(),
+                              self->m_ui->fit_width(), self->m_ui->fit_height(),
                               0, 0, cv.width(), cv.height(),
                               cv.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
                 EndPaint(hwnd, &ps);
@@ -448,6 +468,7 @@ private:
     struct X11Api {
         void *lib{nullptr};
         void *dpy{nullptr};
+        unsigned long parent_win{0};
         unsigned long win{0};
         void *gc{nullptr};
         XImageStub *img{nullptr};
@@ -478,6 +499,8 @@ private:
         int (*XFlush)(void *){nullptr};
         int (*XFree)(void *){nullptr};
         int (*XResizeWindow)(void *, unsigned long, unsigned int, unsigned int){nullptr};
+        int (*XGetGeometry)(void *, unsigned long, unsigned long *, int *, int *,
+                            unsigned int *, unsigned int *, unsigned int *, unsigned int *){nullptr};
     } m_x11;
     int m_x11_fd{-1};
     bool m_has_fd{false};
@@ -509,6 +532,7 @@ private:
         LOAD_X(XFlush);
         LOAD_X(XFree);
         LOAD_X(XResizeWindow);
+        LOAD_X(XGetGeometry);
         #undef LOAD_X
         return true;
     }
@@ -517,6 +541,7 @@ private:
         if (!load_x11_symbols()) return false;
         m_x11.dpy = m_x11.XOpenDisplay(nullptr);
         if (!m_x11.dpy) return false;
+        m_x11.parent_win = parent_win;
 
         const int scr = m_x11.XDefaultScreen(m_x11.dpy);
         const int depth = m_x11.XDefaultDepth(m_x11.dpy, scr);
@@ -572,8 +597,27 @@ private:
     void pump_x11_events() {
         if (!m_x11.dpy || !m_ui) return;
         XEventStub ev{};
+        bool has_motion = false;
+        XMotionEventStub last_motion{};
+        auto flush_motion = [&]() {
+            if (!has_motion) return;
+            has_motion = false;
+            const bool shift = (last_motion.state & 1u) != 0;
+            // Safety guard: if Button1 (0x100) was released outside our X11 child window, release drag!
+            if ((last_motion.state & 0x100u) == 0u) {
+                m_ui->on_mouse_up();
+            }
+            m_ui->on_mouse_move(static_cast<float>(last_motion.x),
+                                static_cast<float>(last_motion.y), shift);
+        };
         while (m_x11.XPending(m_x11.dpy) > 0) {
             m_x11.XNextEvent(m_x11.dpy, &ev);
+            if (ev.type == 6) { // MotionNotify — coalesce bursts for smooth 1000Hz drags
+                last_motion = ev.xmotion;
+                has_motion = true;
+                continue;
+            }
+            flush_motion();
             if (ev.type == 4) { // ButtonPress
                 const bool shift = (ev.xbutton.state & 1u) != 0;
                 const float x = static_cast<float>(ev.xbutton.x);
@@ -584,10 +628,21 @@ private:
                 else if (ev.xbutton.button == 5) m_ui->on_mouse_wheel(x, y, -1.0f, shift);
             } else if (ev.type == 5) { // ButtonRelease
                 if (ev.xbutton.button == 1) m_ui->on_mouse_up();
-            } else if (ev.type == 6) { // MotionNotify
-                const bool shift = (ev.xmotion.state & 1u) != 0;
-                m_ui->on_mouse_move(static_cast<float>(ev.xmotion.x),
-                                    static_cast<float>(ev.xmotion.y), shift);
+            }
+        }
+        flush_motion();
+    }
+
+    void sync_x11_parent_geometry() {
+        if (!m_x11.dpy || !m_x11.parent_win || !m_x11.XGetGeometry || !m_ui) return;
+        unsigned long root = 0;
+        int rx = 0, ry = 0;
+        unsigned int pw = 0, ph = 0, bw = 0, dep = 0;
+        if (m_x11.XGetGeometry(m_x11.dpy, m_x11.parent_win, &root, &rx, &ry, &pw, &ph, &bw, &dep)) {
+            if (pw >= 160u && ph >= 120u &&
+                (static_cast<int>(pw) != m_x11.win_w || static_cast<int>(ph) != m_x11.win_h)) {
+                m_ui->set_viewport_size(static_cast<int>(pw), static_cast<int>(ph));
+                apply_os_window_size(pw, ph, false);
             }
         }
     }
@@ -598,7 +653,11 @@ private:
         const int dh = m_x11.win_h;
         if (dw <= 0 || dh <= 0) return;
         m_ui->render(dt_sec);
-        m_ui->canvas().downsample_to(m_x11.blit_buf, dw, dh);
+        m_ui->canvas().downsample_centered_to(
+            m_x11.blit_buf, dw, dh,
+            m_ui->fit_off_x(), m_ui->fit_off_y(),
+            m_ui->fit_width(), m_ui->fit_height(),
+            m_ui->palette().bg);
         m_x11.img->data = reinterpret_cast<char *>(m_x11.blit_buf.data());
         m_x11.XPutImage(m_x11.dpy, m_x11.win, m_x11.gc, m_x11.img,
                         0, 0, 0, 0,
@@ -614,6 +673,7 @@ private:
     clap_id m_timer_id{CLAP_INVALID_ID};
     bool m_has_timer{false};
     bool m_visible{false};
+    int m_resize_cooldown{0};
 };
 
 } // namespace aethel_ui

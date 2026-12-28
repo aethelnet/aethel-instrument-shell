@@ -690,16 +690,20 @@ bool res_gui_get_resize_hints(const clap_plugin_t *, clap_gui_resize_hints_t *hi
     if (!hints) return false;
     hints->can_resize_horizontally = true;
     hints->can_resize_vertically = true;
-    hints->preserve_aspect_ratio = true;
+    hints->preserve_aspect_ratio = false;
     hints->aspect_ratio_width = AethelCadUi::kLogicalWidth;
     hints->aspect_ratio_height = AethelCadUi::kLogicalHeight;
     return true;
 }
 bool res_gui_adjust_size(const clap_plugin_t *, uint32_t *w, uint32_t *h) {
     if (!w || !h) return false;
-    const float sc = std::clamp(static_cast<float>(*w) / static_cast<float>(AethelCadUi::kLogicalWidth), 1.0f, 2.0f);
-    *w = static_cast<uint32_t>(std::lround(AethelCadUi::kLogicalWidth * sc));
-    *h = static_cast<uint32_t>(std::lround(AethelCadUi::kLogicalHeight * sc));
+    if (*w == 0 || *h == 0) {
+        *w = AethelCadUi::kLogicalWidth;
+        *h = AethelCadUi::kLogicalHeight;
+        return true;
+    }
+    *w = std::clamp<uint32_t>(*w, 480u, 2240u);
+    *h = std::clamp<uint32_t>(*h, 348u, 1624u);
     return true;
 }
 bool res_gui_set_size(const clap_plugin_t *plugin, uint32_t w, uint32_t h) {

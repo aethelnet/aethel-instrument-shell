@@ -97,7 +97,7 @@ struct PluginUiCallbacks {
     std::function<MeterSnapshot()> get_meters;
     std::function<void(CadCanvas &canvas, Rect stage_rect, const Palette &pal, float time_sec)> draw_stage;
     aethel_dsp::ShellParams *shell_params{nullptr};
-    std::function<void(uint32_t new_w, uint32_t new_h)> on_resize_request;
+    std::function<bool(uint32_t new_w, uint32_t new_h)> on_resize_request;
 };
 
 struct PluginUiSpec {
@@ -147,18 +147,24 @@ public:
 
     [[nodiscard]] int logical_width() const noexcept { return kLogicalWidth; }
     [[nodiscard]] int logical_height() const noexcept { return kLogicalHeight; }
-    // Window size in host/DIP pixels (used by CLAP/VST3/AUv2 get_size & mouse coordinates)
-    [[nodiscard]] int width() const noexcept { return static_cast<int>(std::lround(kLogicalWidth * m_scale)); }
-    [[nodiscard]] int height() const noexcept { return static_cast<int>(std::lround(kLogicalHeight * m_scale)); }
+    // Host viewport size in DIP pixels (always matches actual OS window — zero clipping!)
+    [[nodiscard]] int width() const noexcept { return m_view_w; }
+    [[nodiscard]] int height() const noexcept { return m_view_h; }
+    // Uniform aspect-locked instrument fit rectangle inside the host viewport
+    [[nodiscard]] int fit_width() const noexcept { return m_fit_w; }
+    [[nodiscard]] int fit_height() const noexcept { return m_fit_h; }
+    [[nodiscard]] int fit_off_x() const noexcept { return m_off_x; }
+    [[nodiscard]] int fit_off_y() const noexcept { return m_off_y; }
     [[nodiscard]] float scale() const noexcept { return m_scale; }
     [[nodiscard]] float backing_scale() const noexcept { return m_backing_scale; }
+    [[nodiscard]] bool is_resizing() const noexcept { return m_drag_kind == DragKind::ResizeCorner; }
     [[nodiscard]] const CadCanvas &canvas() const noexcept { return m_canvas; }
     [[nodiscard]] CadCanvas &canvas() noexcept { return m_canvas; }
     [[nodiscard]] const Palette &palette() const noexcept { return m_pal; }
     void set_palette(const Palette &p) noexcept { m_pal = p; }
     void set_light_theme(bool light) noexcept { m_light_theme = light; apply_theme_palette(); }
 
-    void set_resize_callback(std::function<void(uint32_t, uint32_t)> fn) {
+    void set_resize_callback(std::function<bool(uint32_t, uint32_t)> fn) {
         m_cb.on_resize_request = std::move(fn);
     }
 
@@ -169,23 +175,46 @@ public:
         rebuild_canvas_backing();
     }
 
-    // Update user window zoom without notifying host (used when host calls set_size)
-    void set_scale_from_host(float new_scale) {
-        const float s = std::clamp(new_scale, 1.0f, 2.0f);
-        if (std::abs(s - m_scale) < 0.005f) return;
-        m_scale = s;
-        rebuild_canvas_backing();
+    // Fit instrument cleanly inside any arbitrary host window size (w x h) with zero clipping!
+    void set_viewport_size(int view_w, int view_h) {
+        if (view_w < 64 || view_h < 64) return;
+        const float sx = static_cast<float>(view_w) / static_cast<float>(kLogicalWidth);
+        const float sy = static_cast<float>(view_h) / static_cast<float>(kLogicalHeight);
+        const float fit = std::clamp(std::min(sx, sy), 0.50f, 3.0f);
+        const int fw = std::max(1, std::min(view_w, static_cast<int>(std::lround(kLogicalWidth * fit))));
+        const int fh = std::max(1, std::min(view_h, static_cast<int>(std::lround(kLogicalHeight * fit))));
+        const int ox = (view_w - fw) / 2;
+        const int oy = (view_h - fh) / 2;
+        const bool scale_changed = std::abs(fit - m_scale) > 0.004f;
+        m_view_w = view_w;
+        m_view_h = view_h;
+        m_fit_w = fw;
+        m_fit_h = fh;
+        m_off_x = ox;
+        m_off_y = oy;
+        m_scale = fit;
+        if (scale_changed) rebuild_canvas_backing();
     }
 
-    void set_scale(float new_scale) {
-        const float s = std::clamp(new_scale, 1.0f, 2.0f);
-        if (std::abs(s - m_scale) < 0.005f) return;
-        m_scale = s;
-        rebuild_canvas_backing();
+    void set_scale_from_host(float new_scale) {
+        const float s = std::clamp(new_scale, 0.75f, 2.5f);
+        set_viewport_size(static_cast<int>(std::lround(kLogicalWidth * s)),
+                          static_cast<int>(std::lround(kLogicalHeight * s)));
+    }
+
+    bool set_scale(float new_scale) {
+        const float s = std::clamp(new_scale, 0.75f, 2.5f);
+        const int req_w = static_cast<int>(std::lround(kLogicalWidth * s));
+        const int req_h = static_cast<int>(std::lround(kLogicalHeight * s));
+        if (std::abs(req_w - m_view_w) < 2 && std::abs(req_h - m_view_h) < 2) return true;
         if (m_cb.on_resize_request) {
-            m_cb.on_resize_request(static_cast<uint32_t>(width()),
-                                   static_cast<uint32_t>(height()));
+            // Only apply new size if host actually accepts the resize (prevents clipping!)
+            if (!m_cb.on_resize_request(static_cast<uint32_t>(req_w), static_cast<uint32_t>(req_h))) {
+                return false;
+            }
         }
+        set_viewport_size(req_w, req_h);
+        return true;
     }
 
     void render(float dt_sec = 0.033f) {
@@ -205,10 +234,11 @@ public:
         c.stroke_rect_sharp({0, 0, static_cast<float>(kLogicalWidth), static_cast<float>(kLogicalHeight)}, p.border_hi);
     }
 
-    // Pointer inputs arrive in physical window pixels and are converted cleanly to logical 640x464!
+    // Pointer inputs arrive in physical window pixels and map cleanly into centered 640x464!
     void on_mouse_down(float phys_x, float phys_y, bool shift_held, bool right_button = false) {
-        const float x = phys_x / m_scale;
-        const float y = phys_y / m_scale;
+        if (m_drag_kind != DragKind::None) on_mouse_up();
+        const float x = (phys_x - static_cast<float>(m_off_x)) / m_scale;
+        const float y = (phys_y - static_cast<float>(m_off_y)) / m_scale;
         m_hover_x = x;
         m_hover_y = y;
 
@@ -251,6 +281,9 @@ public:
                 return;
             }
             m_drag_kind = DragKind::ResizeCorner;
+            m_drag_start_x = phys_x;
+            m_drag_start_y = phys_y;
+            m_drag_start_scale = m_scale;
             return;
         }
 
@@ -314,17 +347,22 @@ public:
 
     void on_mouse_move(float phys_x, float phys_y, bool shift_held) {
         if (m_drag_kind == DragKind::ResizeCorner) {
-            // Compute new window zoom directly from physical corner position (zero oscillation!)
-            const float sx = (phys_x + 6.0f) / static_cast<float>(kLogicalWidth);
-            const float sy = (phys_y + 6.0f) / static_cast<float>(kLogicalHeight);
-            const float target = std::clamp(std::max(sx, sy), 1.0f, 2.0f);
-            set_scale(target);
-            m_hover_x = phys_x / m_scale;
-            m_hover_y = phys_y / m_scale;
+            // Delta-based quantized resize so dragging never jumps even from letterboxed windows
+            const float target_w = static_cast<float>(kLogicalWidth) * m_drag_start_scale + (phys_x - m_drag_start_x);
+            const float target_h = static_cast<float>(kLogicalHeight) * m_drag_start_scale + (phys_y - m_drag_start_y);
+            const float sx = target_w / static_cast<float>(kLogicalWidth);
+            const float sy = target_h / static_cast<float>(kLogicalHeight);
+            const float raw = std::clamp(std::max(sx, sy), 0.75f, 2.25f);
+            const float snapped = std::round(raw * 32.0f) / 32.0f;
+            if (std::abs(snapped - m_scale) >= 0.025f) {
+                set_scale(snapped);
+            }
+            m_hover_x = (phys_x - static_cast<float>(m_off_x)) / m_scale;
+            m_hover_y = (phys_y - static_cast<float>(m_off_y)) / m_scale;
             return;
         }
-        const float x = phys_x / m_scale;
-        const float y = phys_y / m_scale;
+        const float x = (phys_x - static_cast<float>(m_off_x)) / m_scale;
+        const float y = (phys_y - static_cast<float>(m_off_y)) / m_scale;
         m_hover_x = x;
         m_hover_y = y;
 
@@ -375,8 +413,8 @@ public:
     }
 
     void on_mouse_wheel(float phys_x, float phys_y, float delta_steps, bool shift_held) {
-        const float x = phys_x / m_scale;
-        const float y = phys_y / m_scale;
+        const float x = (phys_x - static_cast<float>(m_off_x)) / m_scale;
+        const float y = (phys_y - static_cast<float>(m_off_y)) / m_scale;
         const double scale = shift_held ? 0.008 : 0.032;
         for (size_t i = 0; i < m_slider_rects.size(); ++i) {
             if (m_slider_rects[i].contains(x, y)) {
@@ -903,6 +941,12 @@ private:
     CadCanvas m_canvas;
     float m_scale{1.0f};
     float m_backing_scale{2.0f}; // Native 2x Subpixel HiDPI / 2x SSAA default!
+    int m_view_w{kLogicalWidth};
+    int m_view_h{kLogicalHeight};
+    int m_fit_w{kLogicalWidth};
+    int m_fit_h{kLogicalHeight};
+    int m_off_x{0};
+    int m_off_y{0};
     bool m_light_theme{false};
 
     Rect m_header_rect{};
@@ -925,6 +969,7 @@ private:
     int m_drag_slider_idx{-1};
     float m_drag_start_x{0.0f};
     float m_drag_start_y{0.0f};
+    float m_drag_start_scale{1.0f};
     double m_drag_start_val_x{0.0};
     double m_drag_start_val_y{0.0};
     float m_hover_x{-100.0f};

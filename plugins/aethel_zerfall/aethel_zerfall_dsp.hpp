@@ -39,7 +39,7 @@ constexpr ParamRange kParamRanges[kParamCount] = {
     {0.0f, 1.0f, 0.28f}, // pid_CRUSH    (DAC Sample Rate & Bit Depth)
     {0.0f, 1.0f, 0.30f}, // pid_WOBBLE   (Wow & Flutter + Azimuth Drift)
     {0.0f, 1.0f, 0.72f}, // pid_FILTER   (ZDF Analog Output LP / Tape Head)
-    {0.0f, 1.0f, 0.18f}, // pid_NOISE    (Tape Hiss + Dust Crackle)
+    {0.0f, 1.0f, 0.06f}, // pid_NOISE    (Signal-Gated Tape Hiss + Dust Crackle)
     {0.0f, 1.0f, 0.85f}, // pid_MIX      (Wet / Dry Ratio)
     {0.0f, 3.0f, 3.0f}   // pid_TOPOLOGY (Default: FULL ZERFALL)
 };
@@ -194,6 +194,7 @@ public:
         m_hiss_hp_l = m_hiss_hp_r = 0.0f;
         m_crackle_env = 0.0f;
         m_dropout_env = 1.0f;
+        m_noise_gate_env = 0.0f;
         m_rng = 0xA37E1C45u;
         m_scope_decim = 0;
         m_scope_idx = 0;
@@ -212,6 +213,20 @@ public:
         float yr = in_r;
 
         // --------------------------------------------------------------------
+        // Signal-Gated Noise/Dither Envelope:
+        //   Opens smoothly (~25 ms) above -66 dBFS and auto-mutes to exact
+        //   0.0000 digital silence (~155 ms tau, squared curve -> dead silent <1s)!
+        // --------------------------------------------------------------------
+        const float sig_abs = std::max(std::abs(in_l), std::abs(in_r));
+        const float gate_target = (sig_abs > 0.0005f) ? 1.0f : 0.0f; // -66 dBFS threshold
+        const float gate_coeff = (gate_target > m_noise_gate_env)
+            ? std::min(1.0f, 200.0f * m_inv_sr) // ~5 ms snappy click-free open
+            : std::min(1.0f, 6.5f * m_inv_sr);  // ~155 ms natural fade to exact silence
+        m_noise_gate_env = flush_denorm(m_noise_gate_env + gate_coeff * (gate_target - m_noise_gate_env));
+        if (m_noise_gate_env < 1e-3f) m_noise_gate_env = 0.0f;
+        const float gate_gain = m_noise_gate_env * m_noise_gate_env;
+
+        // --------------------------------------------------------------------
         // Stage 1: West-Coast Buchla Wavefolder (RMS-compensated, zero jump!)
         // --------------------------------------------------------------------
         if (mode == TOPO_BUCHLA_FOLD || mode == TOPO_FULL_ZERFALL) {
@@ -220,9 +235,10 @@ public:
                 const float gain = 1.0f + fold_amt * 4.8f;
                 const float sym = fold_amt * 0.22f;
                 const float fold_comp = 1.0f / (1.0f + fold_amt * 1.45f);
-                float fl = std::tanh(std::sin((yl * gain + sym) * 1.5707963f) * 1.20f) * fold_comp;
-                float fr = std::tanh(std::sin((yr * gain + sym) * 1.5707963f) * 1.20f) * fold_comp;
-                // Smooth 1-pole DC blocker for asymmetric symmetry offset
+                const float fold_zero = std::tanh(std::sin(sym * 1.5707963f) * 1.20f) * fold_comp;
+                float fl = std::tanh(std::sin((yl * gain + sym) * 1.5707963f) * 1.20f) * fold_comp - fold_zero;
+                float fr = std::tanh(std::sin((yr * gain + sym) * 1.5707963f) * 1.20f) * fold_comp - fold_zero;
+                // Smooth 1-pole DC blocker for asymmetric signal-dependent DC offset
                 const float dc_a = std::clamp(120.0f * m_inv_sr, 0.0005f, 0.02f);
                 m_fold_dc_l = flush_denorm(m_fold_dc_l + dc_a * (fl - m_fold_dc_l));
                 m_fold_dc_r = flush_denorm(m_fold_dc_r + dc_a * (fr - m_fold_dc_r));
@@ -254,9 +270,10 @@ public:
             const float eff_bits = std::clamp(crush_to_bits(eff_crush), 2.5f, 16.0f);
             const float levels = std::exp2(eff_bits - 1.0f);
             const float inv_levels = 1.0f / levels;
-            // Subtle TPDF dither keeps tails musical instead of harsh gating
-            const float dith_l = (rand_bipolar() + rand_bipolar()) * (0.28f * inv_levels);
-            const float dith_r = (rand_bipolar() + rand_bipolar()) * (0.28f * inv_levels);
+            // Signal-gated TPDF dither keeps tails musical while remaining 0.0000 silent when idle!
+            const float dith_scale = 0.28f * inv_levels * gate_gain;
+            const float dith_l = (dith_scale > 0.0f) ? ((rand_bipolar() + rand_bipolar()) * dith_scale) : 0.0f;
+            const float dith_r = (dith_scale > 0.0f) ? ((rand_bipolar() + rand_bipolar()) * dith_scale) : 0.0f;
             yl = std::round(std::clamp(yl + dith_l, -1.5f, 1.5f) * levels) * inv_levels;
             yr = std::round(std::clamp(yr + dith_r, -1.5f, 1.5f) * levels) * inv_levels;
         } else {
@@ -354,9 +371,10 @@ public:
         yr = hyr;
 
         // --------------------------------------------------------------------
-        // Stage 6: Organic Stereo Oxide Hiss, Vinyl Dust Crackle & Dropouts
+        // Stage 6: Signal-Gated Stereo Oxide Hiss, Dust Crackle & Dropouts
+        //   Uses m_noise_gate_env computed above -> exact 0.0000 on silence!
         // --------------------------------------------------------------------
-        if (noise > 0.002f) {
+        if (noise > 0.002f && gate_gain > 0.0f) {
             const float nl = rand_bipolar();
             const float nr = rand_bipolar();
             // Band-shaped tape air hiss (~2..9 kHz)
@@ -364,16 +382,16 @@ public:
             m_hiss_lp_r = flush_denorm(m_hiss_lp_r + 0.42f * (nr - m_hiss_lp_r));
             m_hiss_hp_l = flush_denorm(m_hiss_hp_l + 0.14f * (m_hiss_lp_l - m_hiss_hp_l));
             m_hiss_hp_r = flush_denorm(m_hiss_hp_r + 0.14f * (m_hiss_lp_r - m_hiss_hp_r));
-            const float hiss_gain = noise * noise * 0.042f;
+            const float hiss_gain = noise * noise * 0.036f * gate_gain;
             const float hiss_l = (m_hiss_lp_l - m_hiss_hp_l) * hiss_gain;
             const float hiss_r = (m_hiss_lp_r - m_hiss_hp_r) * hiss_gain;
 
             // Sparse vinyl / oxide dust pops
             const float trig = rand_bipolar();
             if (trig > (0.99945f - noise * 0.00050f)) {
-                m_crackle_env = (0.3f + 0.7f * std::abs(nl)) * noise * 0.12f;
+                m_crackle_env = (0.3f + 0.7f * std::abs(nl)) * noise * 0.11f;
             }
-            const float crack = m_crackle_env * (nl - nr) * 0.5f;
+            const float crack = m_crackle_env * (nl - nr) * 0.5f * gate_gain;
             m_crackle_env = flush_denorm(m_crackle_env * 0.78f);
             m_last_crackle = std::max(m_last_crackle * 0.999f, std::abs(crack) * 14.0f);
 
@@ -453,7 +471,7 @@ private:
     float m_dc_x_l{0.0f}, m_dc_y_l{0.0f}, m_dc_x_r{0.0f}, m_dc_y_r{0.0f};
     float m_fold_dc_l{0.0f}, m_fold_dc_r{0.0f};
     float m_hiss_lp_l{0.0f}, m_hiss_lp_r{0.0f}, m_hiss_hp_l{0.0f}, m_hiss_hp_r{0.0f};
-    float m_crackle_env{0.0f}, m_dropout_env{1.0f};
+    float m_crackle_env{0.0f}, m_dropout_env{1.0f}, m_noise_gate_env{0.0f};
     uint32_t m_rng{0xA37E1C45u};
 
     int m_scope_decim{0};

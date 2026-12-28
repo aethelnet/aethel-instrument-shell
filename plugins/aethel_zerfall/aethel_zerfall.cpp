@@ -403,12 +403,12 @@ static std::unique_ptr<AethelCadUi> create_zerfall_ui(AethelZerfallPlug *plug) {
     spec.default_light = true;           // Flagship Console Series: Braun Atelier Light default!
 
     spec.presets = {
-        {"BERLIN CASSETTE",  {0.34, 0.00, 0.32, 0.72, 0.22, 0.85, 0.0}},
-        {"SP-1200 DRUMS",    {0.28, 0.30, 0.04, 0.68, 0.08, 0.90, 1.0}},
-        {"BUCHLA BASS FOLD", {0.62, 0.08, 0.14, 0.64, 0.06, 0.80, 2.0}},
-        {"BANDZERFALL BUS",  {0.44, 0.28, 0.34, 0.66, 0.24, 0.88, 3.0}},
-        {"DUB TAPE WARMTH",  {0.52, 0.00, 0.48, 0.42, 0.30, 0.78, 0.0}},
-        {"OXIDE DESTROY",    {0.78, 0.66, 0.56, 0.50, 0.58, 0.95, 3.0}}
+        {"BERLIN CASSETTE",  {0.34, 0.00, 0.32, 0.72, 0.10, 0.85, 0.0}},
+        {"SP-1200 DRUMS",    {0.28, 0.30, 0.04, 0.68, 0.04, 0.90, 1.0}},
+        {"BUCHLA BASS FOLD", {0.62, 0.08, 0.14, 0.64, 0.03, 0.80, 2.0}},
+        {"BANDZERFALL BUS",  {0.44, 0.28, 0.34, 0.66, 0.14, 0.88, 3.0}},
+        {"DUB TAPE WARMTH",  {0.52, 0.00, 0.48, 0.42, 0.18, 0.78, 0.0}},
+        {"OXIDE DESTROY",    {0.78, 0.66, 0.56, 0.50, 0.45, 0.95, 3.0}}
     };
 
     spec.mode_bar.enabled = true;
@@ -603,16 +603,20 @@ bool zf_gui_get_resize_hints(const clap_plugin_t *, clap_gui_resize_hints_t *hin
     if (!hints) return false;
     hints->can_resize_horizontally = true;
     hints->can_resize_vertically = true;
-    hints->preserve_aspect_ratio = true;
+    hints->preserve_aspect_ratio = false;
     hints->aspect_ratio_width = AethelCadUi::kLogicalWidth;
     hints->aspect_ratio_height = AethelCadUi::kLogicalHeight;
     return true;
 }
 bool zf_gui_adjust_size(const clap_plugin_t *, uint32_t *w, uint32_t *h) {
     if (!w || !h) return false;
-    const float sc = std::clamp(static_cast<float>(*w) / static_cast<float>(AethelCadUi::kLogicalWidth), 1.0f, 2.0f);
-    *w = static_cast<uint32_t>(std::lround(AethelCadUi::kLogicalWidth * sc));
-    *h = static_cast<uint32_t>(std::lround(AethelCadUi::kLogicalHeight * sc));
+    if (*w == 0 || *h == 0) {
+        *w = AethelCadUi::kLogicalWidth;
+        *h = AethelCadUi::kLogicalHeight;
+        return true;
+    }
+    *w = std::clamp<uint32_t>(*w, 480u, 2240u);
+    *h = std::clamp<uint32_t>(*h, 348u, 1624u);
     return true;
 }
 bool zf_gui_set_size(const clap_plugin_t *plugin, uint32_t w, uint32_t h) {

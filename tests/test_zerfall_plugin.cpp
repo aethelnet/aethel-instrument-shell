@@ -72,6 +72,31 @@ int main() {
     dsp.process_sample(0.42f, -0.37f, 0.8f, 0.8f, 0.5f, 0.4f, 0.5f, 0.0f, 3, yl, yr);
     assert(std::abs(yl - 0.42f) < 1e-6f && std::abs(yr - (-0.37f)) < 1e-6f);
 
-    std::printf("[PASS] Aethel ZERFALL DSP & 4 topologies x 7 params verified (Berlin Tape / SP-1200 / Buchla / Full).\n");
+    // 4. Verify signal-gated Tape Hiss + TPDF Dither auto-mute to exact 0.0000 on silence across ALL 4 topologies!
+    for (int32_t t = 0; t < 4; ++t) {
+        dsp.reset();
+        for (int i = 0; i < 4096; ++i) {
+            dsp.process_sample(0.0f, 0.0f, 0.70f, 0.60f, 0.40f, 0.72f, 0.90f, 1.0f, t, yl, yr);
+            assert(std::abs(yl) < 1e-6f && std::abs(yr) < 1e-6f);
+        }
+    }
+
+    // 5. Verify gate opens on audio and smoothly returns to exact silence when transport stops
+    dsp.reset();
+    float active_peak = 0.0f;
+    for (int i = 0; i < 4096; ++i) {
+        const float x = 0.35f * std::sin(6.2831853f * 330.0f * static_cast<float>(i) / 48000.0f);
+        dsp.process_sample(x, x, 0.55f, 0.35f, 0.30f, 0.72f, 0.75f, 1.0f, 3, yl, yr);
+        active_peak = std::max(active_peak, std::max(std::abs(yl), std::abs(yr)));
+    }
+    assert(active_peak > 0.08f);
+    float tail_peak = 0.0f;
+    for (int i = 0; i < 96000; ++i) { // 2.0 sec silence after stop
+        dsp.process_sample(0.0f, 0.0f, 0.55f, 0.35f, 0.30f, 0.72f, 0.75f, 1.0f, 3, yl, yr);
+        if (i >= 95000) tail_peak = std::max(tail_peak, std::max(std::abs(yl), std::abs(yr)));
+    }
+    assert(tail_peak < 1e-5f);
+
+    std::printf("[PASS] Aethel ZERFALL DSP, 4 topologies x 7 params & silence-gated tape hiss/dither verified.\n");
     return 0;
 }

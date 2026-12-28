@@ -109,6 +109,38 @@ public:
         m_pixels.assign(static_cast<size_t>(m_w) * static_cast<size_t>(m_h), 0xFF0D0E10u);
     }
 
+    // Fast integer 2x2 subpixel box-filter downsample + aspect-preserving centered viewport composite
+    void downsample_centered_to(std::vector<uint32_t> &dst, int view_w, int view_h,
+                                int off_x, int off_y, int fit_w, int fit_h, Color bg) const {
+        if (view_w <= 0 || view_h <= 0 || fit_w <= 0 || fit_h <= 0 || m_w <= 0 || m_h <= 0) return;
+        const uint32_t bg_px = pack_bgra(bg.r, bg.g, bg.b, 255);
+        dst.assign(static_cast<size_t>(view_w) * static_cast<size_t>(view_h), bg_px);
+
+        // First downsample canvas to exact (fit_w x fit_h)
+        std::vector<uint32_t> tmp;
+        const uint32_t *src_fit = nullptr;
+        if (fit_w == view_w && fit_h == view_h && off_x == 0 && off_y == 0) {
+            downsample_to(dst, view_w, view_h);
+            return;
+        }
+        downsample_to(tmp, fit_w, fit_h);
+        src_fit = tmp.data();
+
+        const int y0 = std::max(0, off_y);
+        const int y1 = std::min(view_h, off_y + fit_h);
+        const int x0 = std::max(0, off_x);
+        const int x1 = std::min(view_w, off_x + fit_w);
+        if (x1 <= x0 || y1 <= y0) return;
+        const size_t row_bytes = static_cast<size_t>(x1 - x0) * sizeof(uint32_t);
+        for (int y = y0; y < y1; ++y) {
+            const int sy = y - off_y;
+            const int sx = x0 - off_x;
+            std::memcpy(dst.data() + static_cast<size_t>(y) * static_cast<size_t>(view_w) + x0,
+                        src_fit + static_cast<size_t>(sy) * static_cast<size_t>(fit_w) + sx,
+                        row_bytes);
+        }
+    }
+
     // Fast integer 2x2 subpixel box-filter downsample (for 2x SSAA onto 1x X11 / Win32 displays)
     void downsample_to(std::vector<uint32_t> &dst, int dst_w, int dst_h) const {
         if (dst_w <= 0 || dst_h <= 0 || m_w <= 0 || m_h <= 0) return;
