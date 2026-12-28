@@ -56,7 +56,7 @@ jobs:
             cp "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
             cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
             cat <<EOF > "$STAGE/README_INSTALL.txt"
-          ${prod} v1.0 — Linux x64 (VST3 / CLAP / LV2)
+          ${prod} v1.1 — Linux x64 (VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -118,7 +118,7 @@ jobs:
             $lv2 = Get-ChildItem -Path "build-win-plugins\plugins\assets" -Recurse -Directory -Filter $p.lv2 | Select-Object -First 1
             Copy-Item -Recurse $lv2.FullName "$stage\LV2\"
             @"
-          $($p.prod) v1.0 — Windows x64 (VST3 / CLAP / LV2)
+          $($p.prod) v1.1 — Windows x64 (VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -190,7 +190,7 @@ jobs:
             [ -e "$ASSETS/${prod}.clap" ]      && cp -r "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
             [ -e "$ASSETS/${lv2}" ]            && cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
             cat <<EOF > "$STAGE/README_INSTALL.txt"
-          ${prod} v1.0 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
+          ${prod} v1.1 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -237,7 +237,7 @@ jobs:
           gh release create "$TAG" public-release/*.zip \
             --repo "${{ github.repository }}" \
             --title "Aethel Lab Launch Duo $TAG — P01 Liquid ODE + P02 RESONANZ (AUv2 / VST3 / CLAP / LV2)" \
-            --notes "Free & DRM-free release: P01 Aethel Liquid ODE + P02 Aethel RESONANZ with shared Anti-Skeuomorphic CAD UI & DSP Shell — Linux x64, Windows x64, macOS Universal." \
+            --notes "Free & DRM-free release ($TAG): P01 Aethel Liquid ODE + P02 Aethel RESONANZ with Fluid Responsive Anti-Skeuomorphic CAD UI (zero bars, 2x/3x column breakpoint), 2x Subpixel HiDPI/SSAA, Dark Lab & Braun Atelier Light themes, and State-v2 DSP Shell persistence (M/S, HQ:2X, Bypass) — Linux x64, Windows x64, macOS Universal." \
             --latest || gh release upload "$TAG" public-release/*.zip --repo "${{ github.repository }}" --clobber
 
       - name: Upload P03 Aethel ZERFALL Store Package (Workflow Artifact Only — Not Public Release)
