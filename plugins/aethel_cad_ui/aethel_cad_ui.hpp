@@ -108,6 +108,7 @@ struct PluginUiSpec {
     uint32_t param_count{7};
     Color accent{Color::hex(0xE04A2E)};  // Braun Signal Vermilion
     Color accent2{Color::hex(0x8FA8B8)}; // Oscilloscope Cold Steel
+    bool default_light{false};           // True -> Braun Atelier Warm-Anodized Light theme
     std::vector<SliderSpec> sliders;
     ModeBarSpec mode_bar{};
     XyPadSpec xy_pad{};
@@ -133,9 +134,9 @@ public:
 
     AethelCadUi(PluginUiSpec spec, PluginUiCallbacks cb)
         : m_spec(std::move(spec)), m_cb(std::move(cb)) {
-        m_pal.accent = m_spec.accent;
-        m_pal.accent2 = m_spec.accent2;
-        m_canvas.resize(kLogicalWidth, kLogicalHeight, m_scale);
+        m_light_theme = m_spec.default_light;
+        apply_theme_palette();
+        rebuild_canvas_backing();
         compute_layout();
         // Initialize A & B compare slots + Undo baseline from current state
         m_slot_a = capture_state();
@@ -146,26 +147,44 @@ public:
 
     [[nodiscard]] int logical_width() const noexcept { return kLogicalWidth; }
     [[nodiscard]] int logical_height() const noexcept { return kLogicalHeight; }
-    [[nodiscard]] int width() const noexcept { return m_canvas.width(); }
-    [[nodiscard]] int height() const noexcept { return m_canvas.height(); }
+    // Window size in host/DIP pixels (used by CLAP/VST3/AUv2 get_size & mouse coordinates)
+    [[nodiscard]] int width() const noexcept { return static_cast<int>(std::lround(kLogicalWidth * m_scale)); }
+    [[nodiscard]] int height() const noexcept { return static_cast<int>(std::lround(kLogicalHeight * m_scale)); }
     [[nodiscard]] float scale() const noexcept { return m_scale; }
+    [[nodiscard]] float backing_scale() const noexcept { return m_backing_scale; }
     [[nodiscard]] const CadCanvas &canvas() const noexcept { return m_canvas; }
     [[nodiscard]] CadCanvas &canvas() noexcept { return m_canvas; }
     [[nodiscard]] const Palette &palette() const noexcept { return m_pal; }
     void set_palette(const Palette &p) noexcept { m_pal = p; }
+    void set_light_theme(bool light) noexcept { m_light_theme = light; apply_theme_palette(); }
 
     void set_resize_callback(std::function<void(uint32_t, uint32_t)> fn) {
         m_cb.on_resize_request = std::move(fn);
     }
 
+    void set_backing_scale(float dpi_scale) {
+        const float bs = std::clamp(dpi_scale, 1.0f, 2.0f);
+        if (std::abs(bs - m_backing_scale) < 0.02f) return;
+        m_backing_scale = bs;
+        rebuild_canvas_backing();
+    }
+
+    // Update user window zoom without notifying host (used when host calls set_size)
+    void set_scale_from_host(float new_scale) {
+        const float s = std::clamp(new_scale, 1.0f, 2.0f);
+        if (std::abs(s - m_scale) < 0.005f) return;
+        m_scale = s;
+        rebuild_canvas_backing();
+    }
+
     void set_scale(float new_scale) {
         const float s = std::clamp(new_scale, 1.0f, 2.0f);
-        if (std::abs(s - m_scale) < 0.01f) return;
+        if (std::abs(s - m_scale) < 0.005f) return;
         m_scale = s;
-        m_canvas.resize(kLogicalWidth, kLogicalHeight, m_scale);
+        rebuild_canvas_backing();
         if (m_cb.on_resize_request) {
-            m_cb.on_resize_request(static_cast<uint32_t>(m_canvas.width()),
-                                   static_cast<uint32_t>(m_canvas.height()));
+            m_cb.on_resize_request(static_cast<uint32_t>(width()),
+                                   static_cast<uint32_t>(height()));
         }
     }
 
@@ -224,6 +243,16 @@ public:
         m_last_click_time = now;
         m_last_click_x = x;
         m_last_click_y = y;
+
+        // 0b. Bottom-Right Continuous CAD Corner Resize Handle (click & drag, dbl-click = 100%)
+        if (m_resize_rect.contains(x, y)) {
+            if (is_dbl) {
+                set_scale(1.0f);
+                return;
+            }
+            m_drag_kind = DragKind::ResizeCorner;
+            return;
+        }
 
         // 1. Mode segmented matrix
         if (m_spec.mode_bar.enabled && m_mode_rect.contains(x, y) && m_spec.mode_bar.count > 0) {
@@ -284,6 +313,16 @@ public:
     }
 
     void on_mouse_move(float phys_x, float phys_y, bool shift_held) {
+        if (m_drag_kind == DragKind::ResizeCorner) {
+            // Compute new window zoom directly from physical corner position (zero oscillation!)
+            const float sx = (phys_x + 6.0f) / static_cast<float>(kLogicalWidth);
+            const float sy = (phys_y + 6.0f) / static_cast<float>(kLogicalHeight);
+            const float target = std::clamp(std::max(sx, sy), 1.0f, 2.0f);
+            set_scale(target);
+            m_hover_x = phys_x / m_scale;
+            m_hover_y = phys_y / m_scale;
+            return;
+        }
         const float x = phys_x / m_scale;
         const float y = phys_y / m_scale;
         m_hover_x = x;
@@ -351,14 +390,29 @@ public:
     }
 
 private:
-    enum class DragKind { None, XyStage, Slider };
+    enum class DragKind { None, XyStage, Slider, ResizeCorner };
+
+    void apply_theme_palette() noexcept {
+        if (m_light_theme) {
+            m_pal = Palette::braun_light();
+        } else {
+            m_pal = Palette{};
+            m_pal.accent = m_spec.accent;
+            m_pal.accent2 = m_spec.accent2;
+        }
+    }
+
+    void rebuild_canvas_backing() {
+        const float render_sc = std::clamp(m_scale * m_backing_scale, 1.0f, 3.5f);
+        m_canvas.resize(kLogicalWidth, kLogicalHeight, render_sc);
+    }
 
     // Quiet 26-px TDR/FabFilter utility bar button rects
     struct UtilRects {
         Rect pre_prev, pre_name, pre_next;
         Rect ab_a, ab_b, ab_copy;
         Rect undo, redo;
-        Rect routing, hq, delta, bypass, zoom;
+        Rect routing, hq, delta, bypass, theme;
     } m_ub{};
 
     void compute_layout() {
@@ -366,26 +420,27 @@ private:
         m_header_rect = {0.0f, 0.0f, W, 36.0f};
         m_util_rect   = {0.0f, 36.0f, W, 26.0f};
         m_stage_rect  = {0.0f, 62.0f, W, 206.0f};
+        m_resize_rect = {W - 18.0f, static_cast<float>(kLogicalHeight) - 18.0f, 18.0f, 18.0f};
 
         // Partition Row 1 (640 px wide) into clean architectural utility blocks:
         const float uy = m_util_rect.y, uh = m_util_rect.h;
         m_ub.pre_prev = {0.0f,   uy, 22.0f,  uh};
-        m_ub.pre_name = {22.0f,  uy, 152.0f, uh};
-        m_ub.pre_next = {174.0f, uy, 22.0f,  uh};
+        m_ub.pre_name = {22.0f,  uy, 166.0f, uh};
+        m_ub.pre_next = {188.0f, uy, 22.0f,  uh};
 
-        m_ub.ab_a     = {196.0f, uy, 24.0f, uh};
-        m_ub.ab_b     = {220.0f, uy, 24.0f, uh};
-        m_ub.ab_copy  = {244.0f, uy, 34.0f, uh};
+        m_ub.ab_a     = {210.0f, uy, 24.0f, uh};
+        m_ub.ab_b     = {234.0f, uy, 24.0f, uh};
+        m_ub.ab_copy  = {258.0f, uy, 34.0f, uh};
 
-        m_ub.undo     = {278.0f, uy, 44.0f, uh};
-        m_ub.redo     = {322.0f, uy, 44.0f, uh};
+        m_ub.undo     = {292.0f, uy, 42.0f, uh};
+        m_ub.redo     = {334.0f, uy, 42.0f, uh};
 
-        // Right-aligned DSP Shell controls (total 274 px -> starts at x = 366)
-        m_ub.routing  = {366.0f, uy, 56.0f, uh}; // ST / MID / SIDE
-        m_ub.hq       = {422.0f, uy, 54.0f, uh}; // HQ 1X / HQ 2X
-        m_ub.delta    = {476.0f, uy, 60.0f, uh}; // DELTA (Wet-Dry)
-        m_ub.bypass   = {536.0f, uy, 52.0f, uh}; // BYPASS
-        m_ub.zoom     = {588.0f, uy, 52.0f, uh}; // 100% / 125% / 150%
+        // Right-aligned DSP Shell controls (total 264 px -> starts at x = 376)
+        m_ub.routing  = {376.0f, uy, 56.0f, uh}; // ST / MID / SIDE
+        m_ub.hq       = {432.0f, uy, 54.0f, uh}; // HQ 1X / HQ 2X
+        m_ub.delta    = {486.0f, uy, 58.0f, uh}; // DELTA (Wet-Dry)
+        m_ub.bypass   = {544.0f, uy, 52.0f, uh}; // BYPASS
+        m_ub.theme    = {596.0f, uy, 44.0f, uh}; // DK / LT (Dark Lab / Braun Light)
 
         float cur_y = m_stage_rect.bottom();
         if (m_spec.mode_bar.enabled && m_spec.mode_bar.count > 0) {
@@ -528,10 +583,8 @@ private:
                 return;
             }
         }
-        if (m_ub.zoom.contains(x, y)) {
-            if (m_scale < 1.15f) set_scale(1.25f);
-            else if (m_scale < 1.40f) set_scale(1.50f);
-            else set_scale(1.00f);
+        if (m_ub.theme.contains(x, y)) {
+            set_light_theme(!m_light_theme);
             return;
         }
     }
@@ -622,7 +675,7 @@ private:
             const bool hov = enabled && r.contains(m_hover_x, m_hover_y);
             if (active && accent_hot) {
                 c.fill_rect(r.x, r.y, r.w, r.h, p.accent);
-                c.draw_text(r.cx(), r.y + 9.5f, lbl, 6.8f, p.text_pri, CadCanvas::Align::Center, 1.25f);
+                c.draw_text(r.cx(), r.y + 9.5f, lbl, 6.8f, Color::hex(0xF6F7F9), CadCanvas::Align::Center, 1.25f);
             } else if (active) {
                 c.fill_rect(r.x, r.y, r.w, r.h, p.inv_bg);
                 c.draw_text(r.cx(), r.y + 9.5f, lbl, 6.8f, p.inv_fg, CadCanvas::Align::Center, 1.25f);
@@ -676,10 +729,7 @@ private:
         draw_ubtn(m_ub.hq, hq ? "HQ:2X" : "HQ:1X", hq, false, m_cb.shell_params != nullptr);
         draw_ubtn(m_ub.delta, "DELTA", delta, true, m_cb.shell_params != nullptr);
         draw_ubtn(m_ub.bypass, "BYP", byp, true, m_cb.shell_params != nullptr);
-
-        char zbuf[16]{};
-        std::snprintf(zbuf, sizeof(zbuf), "%.0F%%", m_scale * 100.0f);
-        draw_ubtn(m_ub.zoom, zbuf, false, false, true);
+        draw_ubtn(m_ub.theme, m_light_theme ? "LT" : "DK", false, false, true);
 
         c.draw_hline(0.0f, u.w, u.bottom() - 1.0f, p.border);
     }
@@ -732,7 +782,7 @@ private:
                 c.fill_rect(badge.x, badge.y, badge.w, badge.h, p.accent);
                 c.draw_text(badge.cx(), badge.y + 4.5f,
                             byp ? "BYPASS ACTIVE" : "DELTA: WET - DRY",
-                            6.6f, p.text_pri, CadCanvas::Align::Center, 1.25f);
+                            6.6f, Color::hex(0xF6F7F9), CadCanvas::Align::Center, 1.25f);
             }
         }
 
@@ -780,7 +830,7 @@ private:
             const bool is_drag = (m_drag_kind == DragKind::Slider && m_drag_slider_idx == static_cast<int>(i));
             const bool is_hov = cell.contains(m_hover_x, m_hover_y);
 
-            c.fill_rect(cell.x, cell.y, cell.w, cell.h, is_drag ? p.panel_hov : (is_hov ? Color::hex(0x131519) : p.panel));
+            c.fill_rect(cell.x, cell.y, cell.w, cell.h, (is_drag || is_hov) ? p.panel_hov : p.panel);
             if ((i % 2) == 1) c.draw_vline(cell.x, cell.y, cell.bottom(), p.border);
             c.draw_hline(cell.x, cell.right(), cell.bottom() - 1.0f, p.border);
 
@@ -832,10 +882,19 @@ private:
                     "XY RETICLE: DRAG   /   SHIFT: 10X FINE   /   R-CLICK: RESET   /   WHEEL: STEP",
                     6.2f, p.text_dim, CadCanvas::Align::Left, 0.95f);
         const bool hq = m_cb.shell_params && m_cb.shell_params->hq_2x.load(std::memory_order_relaxed);
-        c.draw_text(kLogicalWidth - 14.0f, 450.0f,
+        c.draw_text(kLogicalWidth - 24.0f, 450.0f,
                     hq ? "2X POLYPHASE IIR   /   0 SMP LATENCY   /   AETHEL BERLIN"
                        : "1X DIRECT   /   0 SMP LATENCY   /   AETHEL BERLIN",
                     6.2f, p.text_dim, CadCanvas::Align::Right, 0.95f);
+
+        // Subtle modern CAD corner drag-resize handle (bottom-right)
+        const bool r_hot = (m_drag_kind == DragKind::ResizeCorner) || m_resize_rect.contains(m_hover_x, m_hover_y);
+        const Color rc = r_hot ? p.accent : p.border_hi;
+        const float rx = static_cast<float>(kLogicalWidth) - 3.0f;
+        const float ry = static_cast<float>(kLogicalHeight) - 3.0f;
+        c.draw_line_aa(rx - 10.0f, ry, rx, ry - 10.0f, 0.55f, rc);
+        c.draw_line_aa(rx - 6.0f,  ry, rx, ry - 6.0f,  0.55f, rc);
+        c.draw_line_aa(rx - 2.0f,  ry, rx, ry - 2.0f,  0.55f, rc);
     }
 
     PluginUiSpec m_spec;
@@ -843,11 +902,14 @@ private:
     Palette m_pal;
     CadCanvas m_canvas;
     float m_scale{1.0f};
+    float m_backing_scale{2.0f}; // Native 2x Subpixel HiDPI / 2x SSAA default!
+    bool m_light_theme{false};
 
     Rect m_header_rect{};
     Rect m_util_rect{};
     Rect m_stage_rect{};
     Rect m_mode_rect{};
+    Rect m_resize_rect{};
     std::vector<Rect> m_slider_rects;
 
     // A/B Compare, Factory Preset & Undo/Redo state

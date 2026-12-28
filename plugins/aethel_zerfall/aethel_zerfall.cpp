@@ -400,6 +400,7 @@ static std::unique_ptr<AethelCadUi> create_zerfall_ui(AethelZerfallPlug *plug) {
     spec.param_count = kParamCount;
     spec.accent = Color::hex(0xE04A2E);  // Braun Signal Vermilion
     spec.accent2 = Color::hex(0x8FA8B8); // Oscilloscope Cold Steel
+    spec.default_light = true;           // Flagship Console Series: Braun Atelier Light default!
 
     spec.presets = {
         {"BERLIN CASSETTE",  {0.34, 0.00, 0.32, 0.72, 0.22, 0.85, 0.0}},

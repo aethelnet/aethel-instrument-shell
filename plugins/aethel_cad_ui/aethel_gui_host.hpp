@@ -86,11 +86,13 @@ public:
     bool set_size(uint32_t w, uint32_t h) {
         if (!m_ui || w == 0 || h == 0) return false;
         const float new_scale = std::clamp(static_cast<float>(w) / static_cast<float>(AethelCadUi::kLogicalWidth), 1.0f, 2.0f);
-        if (std::abs(new_scale - m_ui->scale()) > 0.02f) {
-            m_ui->canvas().resize(AethelCadUi::kLogicalWidth, AethelCadUi::kLogicalHeight, new_scale);
-        }
+        m_ui->set_scale_from_host(new_scale);
         apply_os_window_size(static_cast<uint32_t>(m_ui->width()), static_cast<uint32_t>(m_ui->height()));
         return true;
+    }
+
+    void set_dpi_scale(float dpi) {
+        if (m_ui) m_ui->set_backing_scale(std::max(1.5f, dpi));
     }
 
     void resize_native(uint32_t nw, uint32_t nh) {
@@ -117,17 +119,21 @@ public:
         }
 #else
         if (m_x11.dpy && m_x11.win && m_x11.XResizeWindow) {
+            m_x11.win_w = static_cast<int>(nw);
+            m_x11.win_h = static_cast<int>(nh);
             m_x11.XResizeWindow(m_x11.dpy, m_x11.win, nw, nh);
             if (m_x11.img) {
                 m_x11.img->data = nullptr;
                 if (m_x11.XFree) m_x11.XFree(m_x11.img);
-                const int scr = m_x11.XDefaultScreen(m_x11.dpy);
-                m_x11.img = m_x11.XCreateImage(
-                    m_x11.dpy, m_x11.XDefaultVisual(m_x11.dpy, scr),
-                    static_cast<unsigned int>(m_x11.XDefaultDepth(m_x11.dpy, scr)),
-                    2, 0, reinterpret_cast<char *>(m_ui->canvas().data()),
-                    nw, nh, 32, static_cast<int>(nw * 4u));
+                m_x11.img = nullptr;
             }
+            m_x11.blit_buf.assign(static_cast<size_t>(nw) * static_cast<size_t>(nh), 0xFF0D0E10u);
+            const int scr = m_x11.XDefaultScreen(m_x11.dpy);
+            m_x11.img = m_x11.XCreateImage(
+                m_x11.dpy, m_x11.XDefaultVisual(m_x11.dpy, scr),
+                static_cast<unsigned int>(m_x11.XDefaultDepth(m_x11.dpy, scr)),
+                2, 0, reinterpret_cast<char *>(m_x11.blit_buf.data()),
+                nw, nh, 32, static_cast<int>(nw * 4u));
             render_and_blit_x11(0.0f);
         }
 #endif
@@ -280,6 +286,10 @@ private:
             case WM_PAINT: {
                 PAINTSTRUCT ps{};
                 HDC hdc = BeginPaint(hwnd, &ps);
+                RECT rc{};
+                GetClientRect(hwnd, &rc);
+                const int dw = std::max(1, static_cast<int>(rc.right - rc.left));
+                const int dh = std::max(1, static_cast<int>(rc.bottom - rc.top));
                 const auto &cv = self->m_ui->canvas();
                 BITMAPINFO bmi{};
                 bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -288,7 +298,9 @@ private:
                 bmi.bmiHeader.biPlanes = 1;
                 bmi.bmiHeader.biBitCount = 32;
                 bmi.bmiHeader.biCompression = BI_RGB;
-                StretchDIBits(hdc, 0, 0, cv.width(), cv.height(),
+                SetStretchBltMode(hdc, HALFTONE);
+                SetBrushOrgEx(hdc, 0, 0, nullptr);
+                StretchDIBits(hdc, 0, 0, dw, dh,
                               0, 0, cv.width(), cv.height(),
                               cv.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
                 EndPaint(hwnd, &ps);
@@ -439,6 +451,9 @@ private:
         unsigned long win{0};
         void *gc{nullptr};
         XImageStub *img{nullptr};
+        int win_w{0};
+        int win_h{0};
+        std::vector<uint32_t> blit_buf;
 
         void *(*XOpenDisplay)(const char *){nullptr};
         int (*XCloseDisplay)(void *){nullptr};
@@ -507,10 +522,14 @@ private:
         const int depth = m_x11.XDefaultDepth(m_x11.dpy, scr);
         void *vis = m_x11.XDefaultVisual(m_x11.dpy, scr);
 
+        m_x11.win_w = m_ui->width();
+        m_x11.win_h = m_ui->height();
+        m_x11.blit_buf.assign(static_cast<size_t>(m_x11.win_w) * static_cast<size_t>(m_x11.win_h), 0xFF0D0E10u);
+
         m_x11.win = m_x11.XCreateSimpleWindow(
             m_x11.dpy, parent_win, 0, 0,
-            static_cast<unsigned int>(m_ui->width()),
-            static_cast<unsigned int>(m_ui->height()),
+            static_cast<unsigned int>(m_x11.win_w),
+            static_cast<unsigned int>(m_x11.win_h),
             0, 0x0B0C0F, 0x0B0C0F);
         if (!m_x11.win) { detach_x11(); return false; }
 
@@ -522,10 +541,10 @@ private:
         // ZPixmap = 2
         m_x11.img = m_x11.XCreateImage(
             m_x11.dpy, vis, static_cast<unsigned int>(depth), 2, 0,
-            reinterpret_cast<char *>(m_ui->canvas().data()),
-            static_cast<unsigned int>(m_ui->width()),
-            static_cast<unsigned int>(m_ui->height()),
-            32, m_ui->width() * 4);
+            reinterpret_cast<char *>(m_x11.blit_buf.data()),
+            static_cast<unsigned int>(m_x11.win_w),
+            static_cast<unsigned int>(m_x11.win_h),
+            32, m_x11.win_w * 4);
 
         m_x11.XMapWindow(m_x11.dpy, m_x11.win);
         m_x11.XFlush(m_x11.dpy);
@@ -575,12 +594,16 @@ private:
 
     void render_and_blit_x11(float dt_sec) {
         if (!m_x11.dpy || !m_x11.win || !m_x11.gc || !m_x11.img || !m_ui) return;
+        const int dw = m_x11.win_w;
+        const int dh = m_x11.win_h;
+        if (dw <= 0 || dh <= 0) return;
         m_ui->render(dt_sec);
-        m_x11.img->data = reinterpret_cast<char *>(m_ui->canvas().data());
+        m_ui->canvas().downsample_to(m_x11.blit_buf, dw, dh);
+        m_x11.img->data = reinterpret_cast<char *>(m_x11.blit_buf.data());
         m_x11.XPutImage(m_x11.dpy, m_x11.win, m_x11.gc, m_x11.img,
                         0, 0, 0, 0,
-                        static_cast<unsigned int>(m_ui->width()),
-                        static_cast<unsigned int>(m_ui->height()));
+                        static_cast<unsigned int>(dw),
+                        static_cast<unsigned int>(dh));
         m_x11.XFlush(m_x11.dpy);
     }
 #endif

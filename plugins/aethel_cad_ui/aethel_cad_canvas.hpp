@@ -101,12 +101,73 @@ class CadCanvas {
 public:
     void resize(int logical_w, int logical_h, float scale = 1.0f) {
         if (logical_w <= 0 || logical_h <= 0) return;
-        m_scale = std::clamp(scale, 1.0f, 2.5f);
+        m_scale = std::clamp(scale, 1.0f, 4.0f);
         m_logical_w = logical_w;
         m_logical_h = logical_h;
         m_w = static_cast<int>(std::lround(logical_w * m_scale));
         m_h = static_cast<int>(std::lround(logical_h * m_scale));
         m_pixels.assign(static_cast<size_t>(m_w) * static_cast<size_t>(m_h), 0xFF0D0E10u);
+    }
+
+    // Fast integer 2x2 subpixel box-filter downsample (for 2x SSAA onto 1x X11 / Win32 displays)
+    void downsample_to(std::vector<uint32_t> &dst, int dst_w, int dst_h) const {
+        if (dst_w <= 0 || dst_h <= 0 || m_w <= 0 || m_h <= 0) return;
+        dst.resize(static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h));
+        if (m_w == dst_w && m_h == dst_h) {
+            std::memcpy(dst.data(), m_pixels.data(), dst.size() * sizeof(uint32_t));
+            return;
+        }
+        // Exact 2x box filter fast path
+        if (m_w == dst_w * 2 && m_h == dst_h * 2) {
+            const uint32_t *src = m_pixels.data();
+            uint32_t *out = dst.data();
+            for (int y = 0; y < dst_h; ++y) {
+                const uint32_t *r0 = src + static_cast<size_t>(y * 2) * static_cast<size_t>(m_w);
+                const uint32_t *r1 = r0 + m_w;
+                uint32_t *orow = out + static_cast<size_t>(y) * static_cast<size_t>(dst_w);
+                for (int x = 0; x < dst_w; ++x) {
+                    const uint32_t p0 = r0[x * 2];
+                    const uint32_t p1 = r0[x * 2 + 1];
+                    const uint32_t p2 = r1[x * 2];
+                    const uint32_t p3 = r1[x * 2 + 1];
+                    const uint32_t rb = (((p0 & 0x00FF00FFu) + (p1 & 0x00FF00FFu) +
+                                          (p2 & 0x00FF00FFu) + (p3 & 0x00FF00FFu) + 0x00020002u) >> 2) & 0x00FF00FFu;
+                    const uint32_t g  = (((p0 & 0x0000FF00u) + (p1 & 0x0000FF00u) +
+                                          (p2 & 0x0000FF00u) + (p3 & 0x0000FF00u) + 0x00000200u) >> 2) & 0x0000FF00u;
+                    orow[x] = 0xFF000000u | rb | g;
+                }
+            }
+            return;
+        }
+        // General bilinear area-sampled fallback for arbitrary fractional zoom
+        const float sx = static_cast<float>(m_w) / static_cast<float>(dst_w);
+        const float sy = static_cast<float>(m_h) / static_cast<float>(dst_h);
+        for (int y = 0; y < dst_h; ++y) {
+            const float fy = (y + 0.5f) * sy - 0.5f;
+            const int y0 = std::clamp(static_cast<int>(std::floor(fy)), 0, m_h - 1);
+            const int y1 = std::min(y0 + 1, m_h - 1);
+            const float wy = std::clamp(fy - y0, 0.0f, 1.0f);
+            for (int x = 0; x < dst_w; ++x) {
+                const float fx = (x + 0.5f) * sx - 0.5f;
+                const int x0 = std::clamp(static_cast<int>(std::floor(fx)), 0, m_w - 1);
+                const int x1 = std::min(x0 + 1, m_w - 1);
+                const float wx = std::clamp(fx - x0, 0.0f, 1.0f);
+                const uint32_t c00 = m_pixels[static_cast<size_t>(y0) * m_w + x0];
+                const uint32_t c10 = m_pixels[static_cast<size_t>(y0) * m_w + x1];
+                const uint32_t c01 = m_pixels[static_cast<size_t>(y1) * m_w + x0];
+                const uint32_t c11 = m_pixels[static_cast<size_t>(y1) * m_w + x1];
+                auto mix_ch = [&](int shift) -> uint32_t {
+                    const float v00 = static_cast<float>((c00 >> shift) & 0xFFu);
+                    const float v10 = static_cast<float>((c10 >> shift) & 0xFFu);
+                    const float v01 = static_cast<float>((c01 >> shift) & 0xFFu);
+                    const float v11 = static_cast<float>((c11 >> shift) & 0xFFu);
+                    const float top = v00 + (v10 - v00) * wx;
+                    const float bot = v01 + (v11 - v01) * wx;
+                    return static_cast<uint32_t>(std::clamp(std::lround(top + (bot - top) * wy), 0l, 255l)) << shift;
+                };
+                dst[static_cast<size_t>(y) * dst_w + x] = 0xFF000000u | mix_ch(16) | mix_ch(8) | mix_ch(0);
+            }
+        }
     }
 
     [[nodiscard]] int width() const noexcept { return m_w; }

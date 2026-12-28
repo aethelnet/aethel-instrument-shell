@@ -68,7 +68,8 @@
     CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
     if (ctx && img) {
         CGContextSaveGState(ctx);
-        // Un-flip for CGContextDrawImage since isFlipped == YES
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        // Un-flip for CGContextDrawImage since isFlipped == YES; draws native 2x Retina backing 1:1
         CGContextTranslateCTM(ctx, 0.0, self.bounds.size.height);
         CGContextScaleCTM(ctx, 1.0, -1.0);
         CGContextDrawImage(ctx, self.bounds, img);
