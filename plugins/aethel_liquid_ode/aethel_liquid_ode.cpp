@@ -527,7 +527,7 @@ static const clap_plugin_audio_ports_t s_plug_audio_ports = {
 #pragma pack(push, 1)
 struct AethelPluginState {
     uint32_t magic;      // 'AODE'
-    uint32_t version;    // 1
+    uint32_t version;    // 1 or 2
     float cutoff_hz;
     float drive;
     int32_t mode;
@@ -535,6 +535,12 @@ struct AethelPluginState {
     float memory_depth;
     float mix;
     float output_trim_db;
+};
+struct AethelShellStateExt {
+    int32_t routing;
+    uint8_t hq_2x;
+    uint8_t bypass;
+    uint8_t reserved[2];
 };
 #pragma pack(pop)
 
@@ -545,7 +551,7 @@ bool plug_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) 
 
     AethelPluginState state{};
     state.magic = 0x414F4445; // 'AODE'
-    state.version = 1;
+    state.version = 2;
     state.cutoff_hz = norm_to_cutoff(plug->cutoff_norm.load(std::memory_order_acquire));
     state.drive = norm_to_drive(plug->drive_norm.load(std::memory_order_acquire));
     state.mode = plug->mode.load(std::memory_order_acquire);
@@ -554,15 +560,22 @@ bool plug_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) 
     state.mix = plug->mix.load(std::memory_order_acquire);
     state.output_trim_db = plug->output_trim_db.load(std::memory_order_acquire);
 
-    const char *ptr = reinterpret_cast<const char*>(&state);
-    int64_t remaining = sizeof(state);
-    while (remaining > 0) {
-        int64_t written = stream->write(stream, ptr, remaining);
-        if (written <= 0) return false;
-        ptr += written;
-        remaining -= written;
-    }
-    return true;
+    AethelShellStateExt ext{};
+    ext.routing = plug->shell_params.routing.load(std::memory_order_acquire);
+    ext.hq_2x   = plug->shell_params.hq_2x.load(std::memory_order_acquire) ? 1u : 0u;
+    ext.bypass  = plug->shell_params.bypass.load(std::memory_order_acquire) ? 1u : 0u;
+
+    auto write_all = [&](const void *src, size_t sz) -> bool {
+        const char *ptr = static_cast<const char *>(src);
+        int64_t rem = static_cast<int64_t>(sz);
+        while (rem > 0) {
+            int64_t w = stream->write(stream, ptr, rem);
+            if (w <= 0) return false;
+            ptr += w; rem -= w;
+        }
+        return true;
+    };
+    return write_all(&state, sizeof(state)) && write_all(&ext, sizeof(ext));
 }
 
 bool plug_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
@@ -570,17 +583,20 @@ bool plug_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) 
     auto *plug = static_cast<AethelLiquidOdePlug*>(plugin->plugin_data);
     if (!plug) return false;
 
-    AethelPluginState state{};
-    char *ptr = reinterpret_cast<char*>(&state);
-    int64_t remaining = sizeof(state);
-    while (remaining > 0) {
-        int64_t bytes_read = stream->read(stream, ptr, remaining);
-        if (bytes_read <= 0) return false;
-        ptr += bytes_read;
-        remaining -= bytes_read;
-    }
+    auto read_all = [&](void *dst, size_t sz) -> bool {
+        char *ptr = static_cast<char *>(dst);
+        int64_t rem = static_cast<int64_t>(sz);
+        while (rem > 0) {
+            int64_t r = stream->read(stream, ptr, rem);
+            if (r <= 0) return false;
+            ptr += r; rem -= r;
+        }
+        return true;
+    };
 
-    if (state.magic != 0x414F4445 || state.version != 1) {
+    AethelPluginState state{};
+    if (!read_all(&state, sizeof(state))) return false;
+    if (state.magic != 0x414F4445 || (state.version != 1 && state.version != 2)) {
         return false;
     }
 
@@ -591,6 +607,15 @@ bool plug_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) 
     plug->memory_depth.store(clamp_param(pid_MEMORY, state.memory_depth), std::memory_order_relaxed);
     plug->mix.store(clamp_param(pid_MIX, state.mix), std::memory_order_relaxed);
     plug->output_trim_db.store(clamp_param(pid_OUTPUT_TRIM, state.output_trim_db), std::memory_order_relaxed);
+
+    if (state.version >= 2) {
+        AethelShellStateExt ext{};
+        if (read_all(&ext, sizeof(ext))) {
+            plug->shell_params.routing.store(std::clamp(ext.routing, 0, 2), std::memory_order_relaxed);
+            plug->shell_params.hq_2x.store(ext.hq_2x != 0u, std::memory_order_relaxed);
+            plug->shell_params.bypass.store(ext.bypass != 0u, std::memory_order_relaxed);
+        }
+    }
     plug->state_dirty.store(true, std::memory_order_release);
 
     if (plug->host && plug->host_params) {

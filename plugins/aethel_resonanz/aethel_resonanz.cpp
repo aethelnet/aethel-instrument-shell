@@ -347,9 +347,15 @@ static const clap_plugin_note_ports_t s_res_note_ports = {res_note_ports_count, 
 #pragma pack(push, 1)
 struct ResonanzState {
     uint32_t magic;   // 'RESZ'
-    uint32_t version; // 1
+    uint32_t version; // 1 or 2
     float pitch, res, damp, smear, drive, mix;
     int32_t voicing;
+};
+struct ResonanzShellExt {
+    int32_t routing;
+    uint8_t hq_2x;
+    uint8_t bypass;
+    uint8_t reserved[2];
 };
 #pragma pack(pop)
 
@@ -358,7 +364,7 @@ bool res_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
     auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     ResonanzState st{};
     st.magic = 0x5245535Au; // 'RESZ'
-    st.version = 1;
+    st.version = 2;
     st.pitch   = plug->p_pitch.load(std::memory_order_acquire);
     st.res     = plug->p_res.load(std::memory_order_acquire);
     st.damp    = plug->p_damp.load(std::memory_order_acquire);
@@ -366,28 +372,39 @@ bool res_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
     st.drive   = plug->p_drive.load(std::memory_order_acquire);
     st.mix     = plug->p_mix.load(std::memory_order_acquire);
     st.voicing = plug->p_voicing.load(std::memory_order_acquire);
-    const char *ptr = reinterpret_cast<const char *>(&st);
-    int64_t rem = sizeof(st);
-    while (rem > 0) {
-        const int64_t w = stream->write(stream, ptr, rem);
-        if (w <= 0) return false;
-        ptr += w; rem -= w;
-    }
-    return true;
+    ResonanzShellExt ext{};
+    ext.routing = plug->shell_params.routing.load(std::memory_order_acquire);
+    ext.hq_2x   = plug->shell_params.hq_2x.load(std::memory_order_acquire) ? 1u : 0u;
+    ext.bypass  = plug->shell_params.bypass.load(std::memory_order_acquire) ? 1u : 0u;
+    auto write_all = [&](const void *src, size_t sz) -> bool {
+        const char *ptr = static_cast<const char *>(src);
+        int64_t rem = static_cast<int64_t>(sz);
+        while (rem > 0) {
+            const int64_t w = stream->write(stream, ptr, rem);
+            if (w <= 0) return false;
+            ptr += w; rem -= w;
+        }
+        return true;
+    };
+    return write_all(&st, sizeof(st)) && write_all(&ext, sizeof(ext));
 }
 
 bool res_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
     if (!plugin || !stream) return false;
     auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
+    auto read_all = [&](void *dst, size_t sz) -> bool {
+        char *ptr = static_cast<char *>(dst);
+        int64_t rem = static_cast<int64_t>(sz);
+        while (rem > 0) {
+            const int64_t r = stream->read(stream, ptr, rem);
+            if (r <= 0) return false;
+            ptr += r; rem -= r;
+        }
+        return true;
+    };
     ResonanzState st{};
-    char *ptr = reinterpret_cast<char *>(&st);
-    int64_t rem = sizeof(st);
-    while (rem > 0) {
-        const int64_t r = stream->read(stream, ptr, rem);
-        if (r <= 0) return false;
-        ptr += r; rem -= r;
-    }
-    if ((st.magic != 0x5245535Au && st.magic != 0x4245544Eu) || st.version != 1) return false;
+    if (!read_all(&st, sizeof(st))) return false;
+    if ((st.magic != 0x5245535Au && st.magic != 0x4245544Eu) || (st.version != 1 && st.version != 2)) return false;
     plug->store_param_val(pid_ROOT_PITCH, st.pitch);
     plug->store_param_val(pid_RESONANCE,  st.res);
     plug->store_param_val(pid_DAMPING,    st.damp);
@@ -395,6 +412,14 @@ bool res_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
     plug->store_param_val(pid_DRIVE,      st.drive);
     plug->store_param_val(pid_MIX,        st.mix);
     plug->store_param_val(pid_VOICING,    st.voicing);
+    if (st.version >= 2) {
+        ResonanzShellExt ext{};
+        if (read_all(&ext, sizeof(ext))) {
+            plug->shell_params.routing.store(std::clamp(ext.routing, 0, 2), std::memory_order_relaxed);
+            plug->shell_params.hq_2x.store(ext.hq_2x != 0u, std::memory_order_relaxed);
+            plug->shell_params.bypass.store(ext.bypass != 0u, std::memory_order_relaxed);
+        }
+    }
     plug->state_dirty.store(true, std::memory_order_release);
     if (plug->host && plug->host_params) {
         plug->host_params->rescan(plug->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);

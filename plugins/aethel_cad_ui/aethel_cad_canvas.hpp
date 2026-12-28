@@ -61,6 +61,29 @@ struct Palette {
     Color accent      = Color::hex(0xE04A2E); // Braun/Rohde Signal Vermilion
     Color accent2     = Color::hex(0x8FA8B8); // Cold Oscilloscope Steel Blue
     Color warn        = Color::hex(0xE04A2E); // Peak / Clip alert
+
+    // Dieter Rams / Braun Atelier Warm-Anodized Light Laboratory Palette
+    static constexpr Palette braun_light() noexcept {
+        Palette p{};
+        p.bg        = Color::hex(0xEBE9E3); // Matte warm aluminum / technical paper
+        p.panel     = Color::hex(0xF2F0EB); // Flush control cell surface
+        p.panel_hov = Color::hex(0xE6E3DC); // Subtle tactile hover
+        p.stage_bg  = Color::hex(0xE3E0D8); // Recessed matte blueprint analyzer well
+        p.track_bg  = Color::hex(0xCFCBC1); // Calibrated hairline track
+        p.border    = Color::hex(0xC2BEB4); // Crisp 1px technical divider
+        p.border_hi = Color::hex(0x8A867C); // Focused architectural hairline
+        p.grid      = Color::hex(0xD5D1C8); // Major calibrated graticule
+        p.grid_sub  = Color::hex(0xDCD8CF); // Fine minor graticule
+        p.text_pri  = Color::hex(0x16181C); // Stark technical charcoal ink
+        p.text_sec  = Color::hex(0x52565E); // Secondary steel label ink
+        p.text_dim  = Color::hex(0x85837A); // Axis ticks, indices, footnotes
+        p.inv_bg    = Color::hex(0x181A1F); // High-contrast matte black active tab
+        p.inv_fg    = Color::hex(0xF3F1EC); // Warm white ink on active tab
+        p.accent    = Color::hex(0xD94226); // Braun Signal Vermilion
+        p.accent2   = Color::hex(0x3D5E73); // Precision Blueprint Slate Blue
+        p.warn      = Color::hex(0xD94226); // Peak / Clip alert
+        return p;
+    }
 };
 
 struct Rect {

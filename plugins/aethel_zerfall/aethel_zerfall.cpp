@@ -294,9 +294,15 @@ static const clap_plugin_audio_ports_t s_zf_audio_ports = {zf_audio_ports_count,
 #pragma pack(push, 1)
 struct ZerfallState {
     uint32_t magic;   // 'ZRFL'
-    uint32_t version; // 1
+    uint32_t version; // 1 or 2
     float drive, crush, wobble, filter, noise, mix;
     int32_t topology;
+};
+struct ZerfallShellExt {
+    int32_t routing;
+    uint8_t hq_2x;
+    uint8_t bypass;
+    uint8_t reserved[2];
 };
 #pragma pack(pop)
 
@@ -305,7 +311,7 @@ bool zf_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
     auto *plug = static_cast<AethelZerfallPlug *>(plugin->plugin_data);
     ZerfallState st{};
     st.magic    = 0x5A52464Cu; // 'ZRFL'
-    st.version  = 1;
+    st.version  = 2;
     st.drive    = plug->p_drive.load(std::memory_order_acquire);
     st.crush    = plug->p_crush.load(std::memory_order_acquire);
     st.wobble   = plug->p_wobble.load(std::memory_order_acquire);
@@ -313,28 +319,39 @@ bool zf_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
     st.noise    = plug->p_noise.load(std::memory_order_acquire);
     st.mix      = plug->p_mix.load(std::memory_order_acquire);
     st.topology = plug->p_topo.load(std::memory_order_acquire);
-    const char *ptr = reinterpret_cast<const char *>(&st);
-    int64_t rem = sizeof(st);
-    while (rem > 0) {
-        const int64_t w = stream->write(stream, ptr, rem);
-        if (w <= 0) return false;
-        ptr += w; rem -= w;
-    }
-    return true;
+    ZerfallShellExt ext{};
+    ext.routing = plug->shell_params.routing.load(std::memory_order_acquire);
+    ext.hq_2x   = plug->shell_params.hq_2x.load(std::memory_order_acquire) ? 1u : 0u;
+    ext.bypass  = plug->shell_params.bypass.load(std::memory_order_acquire) ? 1u : 0u;
+    auto write_all = [&](const void *src, size_t sz) -> bool {
+        const char *ptr = static_cast<const char *>(src);
+        int64_t rem = static_cast<int64_t>(sz);
+        while (rem > 0) {
+            const int64_t w = stream->write(stream, ptr, rem);
+            if (w <= 0) return false;
+            ptr += w; rem -= w;
+        }
+        return true;
+    };
+    return write_all(&st, sizeof(st)) && write_all(&ext, sizeof(ext));
 }
 
 bool zf_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
     if (!plugin || !stream) return false;
     auto *plug = static_cast<AethelZerfallPlug *>(plugin->plugin_data);
+    auto read_all = [&](void *dst, size_t sz) -> bool {
+        char *ptr = static_cast<char *>(dst);
+        int64_t rem = static_cast<int64_t>(sz);
+        while (rem > 0) {
+            const int64_t r = stream->read(stream, ptr, rem);
+            if (r <= 0) return false;
+            ptr += r; rem -= r;
+        }
+        return true;
+    };
     ZerfallState st{};
-    char *ptr = reinterpret_cast<char *>(&st);
-    int64_t rem = sizeof(st);
-    while (rem > 0) {
-        const int64_t r = stream->read(stream, ptr, rem);
-        if (r <= 0) return false;
-        ptr += r; rem -= r;
-    }
-    if (st.magic != 0x5A52464Cu || st.version != 1) return false;
+    if (!read_all(&st, sizeof(st))) return false;
+    if (st.magic != 0x5A52464Cu || (st.version != 1 && st.version != 2)) return false;
     plug->store_param_val(pid_DRIVE,    st.drive);
     plug->store_param_val(pid_CRUSH,    st.crush);
     plug->store_param_val(pid_WOBBLE,   st.wobble);
@@ -342,6 +359,14 @@ bool zf_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
     plug->store_param_val(pid_NOISE,    st.noise);
     plug->store_param_val(pid_MIX,      st.mix);
     plug->store_param_val(pid_TOPOLOGY, st.topology);
+    if (st.version >= 2) {
+        ZerfallShellExt ext{};
+        if (read_all(&ext, sizeof(ext))) {
+            plug->shell_params.routing.store(std::clamp(ext.routing, 0, 2), std::memory_order_relaxed);
+            plug->shell_params.hq_2x.store(ext.hq_2x != 0u, std::memory_order_relaxed);
+            plug->shell_params.bypass.store(ext.bypass != 0u, std::memory_order_relaxed);
+        }
+    }
     plug->state_dirty.store(true, std::memory_order_release);
     if (plug->host && plug->host_params) {
         plug->host_params->rescan(plug->host, CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT);

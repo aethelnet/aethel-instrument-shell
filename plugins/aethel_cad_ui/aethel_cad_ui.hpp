@@ -152,6 +152,7 @@ public:
     [[nodiscard]] const CadCanvas &canvas() const noexcept { return m_canvas; }
     [[nodiscard]] CadCanvas &canvas() noexcept { return m_canvas; }
     [[nodiscard]] const Palette &palette() const noexcept { return m_pal; }
+    void set_palette(const Palette &p) noexcept { m_pal = p; }
 
     void set_resize_callback(std::function<void(uint32_t, uint32_t)> fn) {
         m_cb.on_resize_request = std::move(fn);

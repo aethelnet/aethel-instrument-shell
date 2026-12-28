@@ -111,15 +111,16 @@ inline float eval_transfer_curve(float x, float drive, float crush, int32_t topo
     float y = x;
     const int32_t mode = std::clamp(topo, 0, 3);
 
-    // 1. Wavefolder stage (active in BUCHLA FOLD and FULL ZERFALL)
+    // 1. Wavefolder stage (active in BUCHLA FOLD and FULL ZERFALL, RMS-compensated)
     if (mode == TOPO_BUCHLA_FOLD || mode == TOPO_FULL_ZERFALL) {
         const float fold_amt = (mode == TOPO_BUCHLA_FOLD) ? drive : (drive * 0.65f);
         if (fold_amt > 0.005f) {
-            const float gain = 1.0f + fold_amt * 5.2f;
-            const float sym = fold_amt * 0.24f;
-            const float folded = std::tanh(std::sin((y * gain + sym) * 1.5707963f) * 1.28f)
-                               - std::tanh(std::sin(sym * 1.5707963f) * 1.28f);
-            const float blend = std::min(1.0f, fold_amt * 1.45f);
+            const float gain = 1.0f + fold_amt * 4.8f;
+            const float sym = fold_amt * 0.22f;
+            const float fold_comp = 1.0f / (1.0f + fold_amt * 1.45f);
+            const float folded = (std::tanh(std::sin((y * gain + sym) * 1.5707963f) * 1.20f)
+                                - std::tanh(std::sin(sym * 1.5707963f) * 1.20f)) * fold_comp;
+            const float blend = std::min(1.0f, fold_amt * 1.35f);
             y = y * (1.0f - blend) + folded * blend;
         }
     }
@@ -134,16 +135,16 @@ inline float eval_transfer_curve(float x, float drive, float crush, int32_t topo
         y = std::round(q) / levels;
     }
 
-    // 3. Asymmetric magnetic tape saturation (RMS-compensated so loudness stays musical)
+    // 3. Asymmetric magnetic tape saturation (true loudness-neutral RMS compensation)
     const float tape_drv = (mode == TOPO_SP1200_DAC) ? (drive * 0.55f) : drive;
     if (tape_drv > 0.003f) {
-        const float pre = 1.0f + tape_drv * tape_drv * 4.8f;
-        const float bias = tape_drv * 0.13f;
+        const float pre = 1.0f + tape_drv * tape_drv * 4.5f;
+        const float bias = tape_drv * 0.12f;
         const float dc = std::tanh(bias);
-        const float comp = 1.0f / std::max(0.28f, std::tanh(pre * 0.72f));
-        y = (std::tanh(y * pre + bias) - dc) * comp * 0.86f;
+        const float comp = 1.0f / std::pow(pre, 0.78f);
+        y = (std::tanh(y * pre + bias) - dc) * comp;
     }
-    return std::clamp(y, -1.25f, 1.25f);
+    return std::clamp(y, -1.0f, 1.0f);
 }
 
 // Lock-free telemetry snapshot for CAD UI (Transfer cursor + 64-pt live output scope)
@@ -211,22 +212,23 @@ public:
         float yr = in_r;
 
         // --------------------------------------------------------------------
-        // Stage 1: West-Coast Buchla Wavefolder (BUCHLA FOLD / FULL ZERFALL)
+        // Stage 1: West-Coast Buchla Wavefolder (RMS-compensated, zero jump!)
         // --------------------------------------------------------------------
         if (mode == TOPO_BUCHLA_FOLD || mode == TOPO_FULL_ZERFALL) {
             const float fold_amt = (mode == TOPO_BUCHLA_FOLD) ? drive : (drive * 0.65f);
             if (fold_amt > 0.005f) {
-                const float gain = 1.0f + fold_amt * 5.2f;
-                const float sym = fold_amt * 0.24f;
-                float fl = std::tanh(std::sin((yl * gain + sym) * 1.5707963f) * 1.28f);
-                float fr = std::tanh(std::sin((yr * gain + sym) * 1.5707963f) * 1.28f);
+                const float gain = 1.0f + fold_amt * 4.8f;
+                const float sym = fold_amt * 0.22f;
+                const float fold_comp = 1.0f / (1.0f + fold_amt * 1.45f);
+                float fl = std::tanh(std::sin((yl * gain + sym) * 1.5707963f) * 1.20f) * fold_comp;
+                float fr = std::tanh(std::sin((yr * gain + sym) * 1.5707963f) * 1.20f) * fold_comp;
                 // Smooth 1-pole DC blocker for asymmetric symmetry offset
                 const float dc_a = std::clamp(120.0f * m_inv_sr, 0.0005f, 0.02f);
                 m_fold_dc_l = flush_denorm(m_fold_dc_l + dc_a * (fl - m_fold_dc_l));
                 m_fold_dc_r = flush_denorm(m_fold_dc_r + dc_a * (fr - m_fold_dc_r));
                 fl -= m_fold_dc_l;
                 fr -= m_fold_dc_r;
-                const float blend = std::min(1.0f, fold_amt * 1.45f);
+                const float blend = std::min(1.0f, fold_amt * 1.35f);
                 yl = yl * (1.0f - blend) + fl * blend;
                 yr = yr * (1.0f - blend) + fr * blend;
             }
@@ -299,16 +301,16 @@ public:
         m_wr = (m_wr + 1u) & kDelayMask;
 
         // --------------------------------------------------------------------
-        // Stage 4: Asymmetric Magnetic Tape Saturation (RMS-Compensated)
+        // Stage 4: Asymmetric Magnetic Tape Saturation (Loudness-Neutral RMS)
         // --------------------------------------------------------------------
         const float tape_drv = (mode == TOPO_SP1200_DAC) ? (drive * 0.55f) : drive;
         if (tape_drv > 0.003f) {
-            const float pre = 1.0f + tape_drv * tape_drv * 4.8f;
-            const float bias = tape_drv * 0.13f;
+            const float pre = 1.0f + tape_drv * tape_drv * 4.5f;
+            const float bias = tape_drv * 0.12f;
             const float dc = std::tanh(bias);
-            const float comp = 1.0f / std::max(0.28f, std::tanh(pre * 0.72f));
-            yl = (std::tanh(yl * pre + bias) - dc) * comp * 0.86f;
-            yr = (std::tanh(yr * pre + bias) - dc) * comp * 0.86f;
+            const float comp = 1.0f / std::pow(pre, 0.78f);
+            yl = (std::tanh(yl * pre + bias) - dc) * comp;
+            yr = (std::tanh(yr * pre + bias) - dc) * comp;
         }
 
         // --------------------------------------------------------------------
