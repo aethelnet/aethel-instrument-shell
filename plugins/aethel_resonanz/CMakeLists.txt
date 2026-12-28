@@ -10,9 +10,13 @@ set(LV2_BUNDLE_DIR "${CMAKE_BINARY_DIR}/plugins/assets/aethel_resonanz.lv2")
 set(AETHEL_RES_IMPL_SOURCES aethel_resonanz.cpp)
 if (APPLE)
     list(APPEND AETHEL_RES_IMPL_SOURCES ../aethel_cad_ui/aethel_gui_cocoa.mm)
+    set_source_files_properties(../aethel_cad_ui/aethel_gui_cocoa.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 
 add_library(aethel_resonanz-impl STATIC ${AETHEL_RES_IMPL_SOURCES})
+if (APPLE)
+    target_compile_definitions(aethel_resonanz-impl PRIVATE AETHEL_COCOA_VIEW_CLASS=AethelCadViewResonanz)
+endif()
 target_include_directories(aethel_resonanz-impl PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../../include
     ${CMAKE_CURRENT_SOURCE_DIR}/../..
@@ -89,7 +93,7 @@ if (AETHEL_HAS_CLAP_WRAPPER)
         AUV2_MANUFACTURER_NAME "Aethel Audio"
         AUV2_MANUFACTURER_CODE "Aeth"
         AUV2_SUBTYPE_CODE "Resz"
-        AUV2_INSTRUMENT_TYPE "aufx"
+        AUV2_INSTRUMENT_TYPE "aumf"
         COPY_AFTER_BUILD FALSE
         PLUGIN_FORMATS ${AETHEL_RES_FORMATS}
         ASSET_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/assets"

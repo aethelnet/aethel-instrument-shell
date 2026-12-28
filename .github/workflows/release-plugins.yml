@@ -225,7 +225,9 @@ jobs:
           cp artifacts/*/*.zip release-files/
           (cd release-files && zip -r Aethel-Liquid-ODE-All-Platforms.zip Aethel-Liquid-ODE-*.zip)
           (cd release-files && zip -r Aethel-RESONANZ-All-Platforms.zip Aethel-RESONANZ-*.zip)
+          (cd release-files && zip -r Aethel-Lab-Duo-P01-P02-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip)
           gh release create "$TAG" release-files/*.zip \
+            --repo "${{ github.repository }}" \
             --title "Aethel Audio Plugin Suite $TAG (AUv2 / VST3 / CLAP / LV2)" \
-            --notes "Aethel Liquid ODE (P01) + Aethel RESONANZ (P02) with shared Anti-Skeuomorphic CAD UI & DSP Shell — Linux x64, Windows x64, macOS Universal." \
-            --latest || gh release upload "$TAG" release-files/*.zip --clobber
+            --notes "P01 Aethel Liquid ODE + P02 Aethel RESONANZ (Free Lab Launch Duo) with shared Anti-Skeuomorphic CAD UI & DSP Shell — Linux x64, Windows x64, macOS Universal." \
+            --latest || gh release upload "$TAG" release-files/*.zip --repo "${{ github.repository }}" --clobber

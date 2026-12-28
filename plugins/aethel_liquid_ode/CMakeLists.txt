@@ -12,8 +12,12 @@ set(LV2_BUNDLE_DIR "${CMAKE_BINARY_DIR}/plugins/assets/aethel_liquid_ode.lv2")
 set(AETHEL_ODE_IMPL_SOURCES aethel_liquid_ode.cpp)
 if (APPLE)
     list(APPEND AETHEL_ODE_IMPL_SOURCES ../aethel_cad_ui/aethel_gui_cocoa.mm)
+    set_source_files_properties(../aethel_cad_ui/aethel_gui_cocoa.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 add_library(aethel_liquid_ode-impl STATIC ${AETHEL_ODE_IMPL_SOURCES})
+if (APPLE)
+    target_compile_definitions(aethel_liquid_ode-impl PRIVATE AETHEL_COCOA_VIEW_CLASS=AethelCadViewLiquidOde)
+endif()
 
 target_include_directories(aethel_liquid_ode-impl PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../../include

@@ -1,7 +1,11 @@
 #import <Cocoa/Cocoa.h>
 #include "aethel_cad_ui.hpp"
 
-@interface AethelCadView : NSView {
+#ifndef AETHEL_COCOA_VIEW_CLASS
+#define AETHEL_COCOA_VIEW_CLASS AethelCadView
+#endif
+
+@interface AETHEL_COCOA_VIEW_CLASS : NSView {
     aethel_ui::AethelCadUi *_ui;
     NSTimer *_timer;
 }
@@ -9,7 +13,7 @@
 - (void)stopTimer;
 @end
 
-@implementation AethelCadView
+@implementation AETHEL_COCOA_VIEW_CLASS
 
 - (instancetype)initWithFrame:(NSRect)frame ui:(aethel_ui::AethelCadUi *)ui {
     self = [super initWithFrame:frame];
@@ -138,7 +142,7 @@ void *cocoa_create_view(void *parent_nsview, AethelCadUi *ui) {
     if (!parent_nsview || !ui) return nullptr;
     NSView *parent = (__bridge NSView *)parent_nsview;
     NSRect rect = NSMakeRect(0, 0, ui->width(), ui->height());
-    AethelCadView *view = [[AethelCadView alloc] initWithFrame:rect ui:ui];
+    AETHEL_COCOA_VIEW_CLASS *view = [[AETHEL_COCOA_VIEW_CLASS alloc] initWithFrame:rect ui:ui];
     [parent addSubview:view];
     ui->render(0.0f);
     [view setNeedsDisplay:YES];
@@ -147,26 +151,26 @@ void *cocoa_create_view(void *parent_nsview, AethelCadUi *ui) {
 
 void cocoa_destroy_view(void *view_handle) {
     if (!view_handle) return;
-    AethelCadView *view = (__bridge_transfer AethelCadView *)view_handle;
+    AETHEL_COCOA_VIEW_CLASS *view = (__bridge_transfer AETHEL_COCOA_VIEW_CLASS *)view_handle;
     [view stopTimer];
     [view removeFromSuperview];
 }
 
 void cocoa_show_view(void *view_handle, bool show) {
     if (!view_handle) return;
-    AethelCadView *view = (__bridge AethelCadView *)view_handle;
+    AETHEL_COCOA_VIEW_CLASS *view = (__bridge AETHEL_COCOA_VIEW_CLASS *)view_handle;
     [view setHidden:!show];
 }
 
 void cocoa_resize_view(void *view_handle, uint32_t w, uint32_t h) {
     if (!view_handle) return;
-    AethelCadView *view = (__bridge AethelCadView *)view_handle;
+    AETHEL_COCOA_VIEW_CLASS *view = (__bridge AETHEL_COCOA_VIEW_CLASS *)view_handle;
     [view setFrameSize:NSMakeSize(w, h)];
 }
 
 void cocoa_request_redraw(void *view_handle) {
     if (!view_handle) return;
-    AethelCadView *view = (__bridge AethelCadView *)view_handle;
+    AETHEL_COCOA_VIEW_CLASS *view = (__bridge AETHEL_COCOA_VIEW_CLASS *)view_handle;
     [view setNeedsDisplay:YES];
 }
 
