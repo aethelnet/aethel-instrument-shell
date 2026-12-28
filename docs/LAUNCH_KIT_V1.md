@@ -35,9 +35,11 @@ I just released **Aethel Lab Duo** — two free, DRM-free audio effect plugins b
 
 Both share our open-design laboratory CAD shell: **Mid/Side routing, zero-latency 2× polyphase IIR oversampling, Delta (`Wet - Dry`) listen, A/B compare, 32-step Undo/Redo, and 100–150% vector scaling.**
 
-- **Free Download (`$0+`, no account required on itch.io):** [INSERT GUMROAD / ITCH LINK]
-- **60s Audio/Video Demo:** [INSERT YOUTUBE LINK]
-- **Screenshots:** Attached (`P01 Liquid ODE` + `P02 RESONANZ`)
+- **Free Download (`$0+`, zero DRM):** https://aethelnet.gumroad.com/l/aethel-lab-duo
+- **GitHub Open-Source Release (`plugin-v1.0.5`):** https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.0.5
+- **36s Audio/Video Demo:** https://youtu.be/JTcKRNnZ8_0
+- **Interactive Liner Notes (Feed):** https://feed.aethelburg.network/l/f97c84019689
+- **Screenshots:** `docs/assets/aethel_lab_duo_cover.png`, `docs/assets/aethel_liquid_ode_cad_ui.png`, `docs/assets/aethel_resonanz_cad_ui.png`
 
 Feel free to share with your readers — happy to answer any DSP questions!
 
@@ -57,7 +59,10 @@ Hey everyone — I built a zero-dependency C++20 plugin shell (`Aethel Instrumen
 
 Both include Mid/Side (`ST/MID/SID`), zero-latency `2×` polyphase IIR oversampling, `DELTA` (Wet−Dry) monitoring, A/B, 32-step Undo/Redo, and clean inline rack sliders.
 
-- Download (Linux x64 / Windows x64 / macOS Universal AUv2+VST3+CLAP+LV2): [LINK]
+- Free Download ($0+, Linux x64 / Windows x64 / macOS Universal AUv2+VST3+CLAP+LV2): https://aethelnet.gumroad.com/l/aethel-lab-duo
+- Direct GitHub Release (GPLv3 Shell): https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.0.5
+- 36s Before/After Demo: https://youtu.be/JTcKRNnZ8_0
+- Interactive Liner Notes: https://feed.aethelburg.network/l/f97c84019689
 
 *(Tested natively in Renoise on Fedora PipeWire/JACK — feedback & bug reports super welcome!)*
 
