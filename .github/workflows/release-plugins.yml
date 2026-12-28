@@ -136,7 +136,7 @@ jobs:
 
   build-macos:
     name: macOS Universal arm64+x86_64 (AUv2 + VST3 + CLAP + LV2)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
