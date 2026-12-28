@@ -1,4 +1,4 @@
-#include "aethel_beton_dsp.hpp"
+#include "aethel_resonanz_dsp.hpp"
 #include "audio_core/platform/platform_detect.hpp"
 
 #include <algorithm>
@@ -24,7 +24,7 @@ typedef struct LV2_Descriptor {
 
 namespace {
 
-static constexpr const char *kBetonLv2Uri = "https://aethelburg.network/lv2/aethel-beton";
+static constexpr const char *kResonanzLv2Uri = "https://aethelburg.network/lv2/aethel-resonanz";
 
 enum Lv2Port : uint32_t {
     PORT_IN_L = 0, PORT_IN_R = 1, PORT_OUT_L = 2, PORT_OUT_R = 3,
@@ -32,7 +32,7 @@ enum Lv2Port : uint32_t {
     PORT_SMEAR = 7, PORT_DRIVE = 8, PORT_MIX = 9, PORT_VOICING = 10
 };
 
-struct AethelBetonLv2 {
+struct AethelResonanzLv2 {
     double sr{48000.0};
     const float *in_l{nullptr}, *in_r{nullptr};
     float *out_l{nullptr}, *out_r{nullptr};
@@ -41,12 +41,12 @@ struct AethelBetonLv2 {
     float sm[6]{0.38f, 0.68f, 0.42f, 0.45f, 0.28f, 0.78f};
     float sm_coeff{0.00104f};
     bool need_snap{true};
-    aethel_beton::AethelBetonDsp dsp;
+    aethel_resonanz::AethelResonanzDsp dsp;
 };
 
 LV2_Handle lv2_instantiate(const LV2_Descriptor *d, double sr, const char *, const LV2_Feature *const *) {
-    if (!d || !d->URI || std::strcmp(d->URI, kBetonLv2Uri) != 0) return nullptr;
-    auto *s = new (std::nothrow) AethelBetonLv2();
+    if (!d || !d->URI || std::strcmp(d->URI, kResonanzLv2Uri) != 0) return nullptr;
+    auto *s = new (std::nothrow) AethelResonanzLv2();
     if (!s) return nullptr;
     s->sr = (sr > 1.0 && std::isfinite(sr)) ? sr : 48000.0;
     s->dsp.set_sample_rate(s->sr);
@@ -57,7 +57,7 @@ LV2_Handle lv2_instantiate(const LV2_Descriptor *d, double sr, const char *, con
 }
 
 void lv2_connect_port(LV2_Handle h, uint32_t port, void *loc) {
-    auto *s = static_cast<AethelBetonLv2 *>(h);
+    auto *s = static_cast<AethelResonanzLv2 *>(h);
     if (!s) return;
     switch (port) {
         case PORT_IN_L:      s->in_l = static_cast<const float *>(loc); break;
@@ -76,13 +76,13 @@ void lv2_connect_port(LV2_Handle h, uint32_t port, void *loc) {
 }
 
 void lv2_activate(LV2_Handle h) {
-    auto *s = static_cast<AethelBetonLv2 *>(h);
+    auto *s = static_cast<AethelResonanzLv2 *>(h);
     if (s) { s->dsp.reset(); s->need_snap = true; }
 }
 
 void lv2_run(LV2_Handle h, uint32_t n) {
     audio_core::platform::ScopedNoDenormals no_denormals;
-    auto *s = static_cast<AethelBetonLv2 *>(h);
+    auto *s = static_cast<AethelResonanzLv2 *>(h);
     if (!s || n == 0 || (!s->out_l && !s->out_r)) return;
     const float *in_l = s->in_l ? s->in_l : s->in_r;
     const float *in_r = s->in_r ? s->in_r : in_l;
@@ -119,11 +119,11 @@ void lv2_run(LV2_Handle h, uint32_t n) {
 }
 
 void lv2_deactivate(LV2_Handle) {}
-void lv2_cleanup(LV2_Handle h) { delete static_cast<AethelBetonLv2 *>(h); }
+void lv2_cleanup(LV2_Handle h) { delete static_cast<AethelResonanzLv2 *>(h); }
 const void *lv2_extension_data(const char *) { return nullptr; }
 
 static const LV2_Descriptor s_desc = {
-    kBetonLv2Uri, lv2_instantiate, lv2_connect_port, lv2_activate,
+    kResonanzLv2Uri, lv2_instantiate, lv2_connect_port, lv2_activate,
     lv2_run, lv2_deactivate, lv2_cleanup, lv2_extension_data
 };
 

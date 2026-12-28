@@ -3,8 +3,8 @@
 #include "clapwrapper/vst3.h"
 #endif
 
-#include "aethel_beton_entry.h"
-#include "aethel_beton_dsp.hpp"
+#include "aethel_resonanz_entry.h"
+#include "aethel_resonanz_dsp.hpp"
 #include "audio_core/platform/platform_detect.hpp"
 #include "plugins/aethel_cad_ui/aethel_gui_host.hpp"
 
@@ -19,7 +19,7 @@
 
 namespace {
 
-using namespace aethel_beton;
+using namespace aethel_resonanz;
 using namespace aethel_ui;
 
 static const char *s_plugin_features[] = {
@@ -30,16 +30,16 @@ static const char *s_plugin_features[] = {
     nullptr
 };
 
-static const clap_plugin_descriptor_t s_aethel_beton_desc = {
+static const clap_plugin_descriptor_t s_aethel_resonanz_desc = {
     CLAP_VERSION_INIT,
-    "org.aethel.audio.beton",
-    "Aethel BETON",
+    "org.aethel.audio.resonanz",
+    "Aethel RESONANZ",
     "Aethel Audio",
     "https://aethelburg.network",
     "",
     "",
     "1.0.0",
-    "4-Tap Modal Concrete Comb-Resonator & Reverse Sub-Octave Grain Smear",
+    "4-Tap Modal Comb Resonator, Polyphonic MIDI Chords & Reverse Sub-Octave Grain Cloud",
     s_plugin_features
 };
 
@@ -58,7 +58,7 @@ inline bool contains_ci(const char *haystack, const char *needle) noexcept {
     return false;
 }
 
-struct AethelBetonPlug {
+struct AethelResonanzPlug {
     clap_plugin_t plugin{};
     const clap_host_t *host{nullptr};
     const clap_host_params_t *host_params{nullptr};
@@ -74,11 +74,10 @@ struct AethelBetonPlug {
     std::atomic<float> p_mix{kParamRanges[pid_MIX].def_v};
     std::atomic<int32_t> p_voicing{0};
     std::atomic<bool> state_dirty{false};
+    std::atomic<bool> clear_poly_req{false};
 
-    // Audio-thread non-destructive CLAP modulation offsets
     float mod[6]{0, 0, 0, 0, 0, 0};
 
-    // Audio-thread smoothed targets (20 ms glide for click-free comb pitch sweeps)
     float sm_pitch{kParamRanges[pid_ROOT_PITCH].def_v};
     float sm_res{kParamRanges[pid_RESONANCE].def_v};
     float sm_damp{kParamRanges[pid_DAMPING].def_v};
@@ -87,10 +86,11 @@ struct AethelBetonPlug {
     float sm_mix{kParamRanges[pid_MIX].def_v};
     float sm_coeff{0.00104f};
 
-    AethelBetonDsp dsp;
+    AethelResonanzDsp dsp;
+    MidiChordTracker midi_chord;
     aethel_dsp::StereoDspShell shell;
     aethel_dsp::ShellParams shell_params;
-    BetonTelemetry telemetry;
+    ResonanzTelemetry telemetry;
     UiEventQueue ui_queue;
     std::unique_ptr<NativeWindowBridge> gui;
 
@@ -124,32 +124,38 @@ struct AethelBetonPlug {
     void store_param_val(uint32_t id, double val) noexcept {
         const float c = clamp_param(id, val);
         switch (id) {
-            case pid_ROOT_PITCH: p_pitch.store(c, std::memory_order_relaxed); break;
+            case pid_ROOT_PITCH:
+                p_pitch.store(c, std::memory_order_relaxed);
+                clear_poly_req.store(true, std::memory_order_release);
+                break;
             case pid_RESONANCE:  p_res.store(c, std::memory_order_relaxed); break;
             case pid_DAMPING:    p_damp.store(c, std::memory_order_relaxed); break;
             case pid_SMEAR:      p_smear.store(c, std::memory_order_relaxed); break;
             case pid_DRIVE:      p_drive.store(c, std::memory_order_relaxed); break;
             case pid_MIX:        p_mix.store(c, std::memory_order_relaxed); break;
-            case pid_VOICING:    p_voicing.store(static_cast<int32_t>(c), std::memory_order_relaxed); break;
+            case pid_VOICING:
+                p_voicing.store(static_cast<int32_t>(c), std::memory_order_relaxed);
+                clear_poly_req.store(true, std::memory_order_release);
+                break;
             default: break;
         }
     }
 };
 
 // ============================================================================
-// Parameters
+// Parameters (Cleanly ordered for Ableton / Renoise / Bitwig Inline Sliders!)
 // ============================================================================
 
-uint32_t beton_param_count(const clap_plugin_t *) { return kParamCount; }
+uint32_t res_param_count(const clap_plugin_t *) { return kParamCount; }
 
-bool beton_param_get_info(const clap_plugin_t *, uint32_t idx, clap_param_info_t *info) {
+bool res_param_get_info(const clap_plugin_t *, uint32_t idx, clap_param_info_t *info) {
     if (!info || idx >= kParamCount) return false;
     std::memset(info, 0, sizeof(*info));
     static constexpr const char *kNames[kParamCount] = {
-        "Root Pitch", "Resonance", "Damping", "Grain Smear", "Console Drive", "Dry/Wet Mix", "Voicing"
+        "Fundamental F0", "Modal Feedback", "HF Loop Damping", "Grain Smear", "Console Sat", "Dry/Wet Mix", "Voicing"
     };
     static constexpr const char *kMods[kParamCount] = {
-        "Chamber", "Chamber", "Chamber", "Cloud", "Console", "Master", "Chamber"
+        "Resonator", "Resonator", "Resonator", "Grain Cloud", "Console", "Master", "Resonator"
     };
     info->id = idx;
     std::strncpy(info->name, kNames[idx], sizeof(info->name) - 1);
@@ -163,14 +169,14 @@ bool beton_param_get_info(const clap_plugin_t *, uint32_t idx, clap_param_info_t
     return true;
 }
 
-bool beton_param_get_value(const clap_plugin_t *plugin, clap_id param_id, double *value) {
+bool res_param_get_value(const clap_plugin_t *plugin, clap_id param_id, double *value) {
     if (!plugin || !value || param_id >= kParamCount) return false;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     *value = plug->get_param_val(param_id);
     return true;
 }
 
-bool beton_param_value_to_text(const clap_plugin_t *, clap_id param_id, double value, char *display, uint32_t size) {
+bool res_param_value_to_text(const clap_plugin_t *, clap_id param_id, double value, char *display, uint32_t size) {
     if (!display || size == 0 || !std::isfinite(value)) return false;
     switch (param_id) {
         case pid_ROOT_PITCH:
@@ -187,19 +193,19 @@ bool beton_param_value_to_text(const clap_plugin_t *, clap_id param_id, double v
     }
 }
 
-bool beton_param_text_to_value(const clap_plugin_t *, clap_id param_id, const char *display, double *value) {
+bool res_param_text_to_value(const clap_plugin_t *, clap_id param_id, const char *display, double *value) {
     if (!display || !value || param_id >= kParamCount) return false;
     if (param_id == pid_VOICING) {
-        if (contains_ci(display, "minor") || contains_ci(display, "berlin")) { *value = 1.0; return true; }
-        if (contains_ci(display, "brutal") || contains_ci(display, "5th"))   { *value = 2.0; return true; }
-        if (contains_ci(display, "metal") || contains_ci(display, "slab"))   { *value = 3.0; return true; }
-        if (contains_ci(display, "concrete") || contains_ci(display, "9th")) { *value = 0.0; return true; }
+        if (contains_ci(display, "minor") || contains_ci(display, "berlin"))   { *value = 1.0; return true; }
+        if (contains_ci(display, "stack") || contains_ci(display, "5th"))      { *value = 2.0; return true; }
+        if (contains_ci(display, "inharm") || contains_ci(display, "metal"))   { *value = 3.0; return true; }
+        if (contains_ci(display, "harm") || contains_ci(display, "9th"))       { *value = 0.0; return true; }
     }
     char *endptr = nullptr;
     const double raw = std::strtod(display, &endptr);
     if (endptr == display || !std::isfinite(raw)) return false;
     if (param_id == pid_ROOT_PITCH) {
-        if (raw > 20.0) { // Hz entered
+        if (raw > 20.0) {
             const double midi = 69.0 + 12.0 * std::log2(raw / 440.0);
             *value = std::clamp((midi - 36.0) / 36.0, 0.0, 1.0);
         } else {
@@ -215,7 +221,7 @@ bool beton_param_text_to_value(const clap_plugin_t *, clap_id param_id, const ch
     return true;
 }
 
-static void beton_drain_ui_events(AethelBetonPlug *plug, const clap_output_events_t *out) noexcept {
+static void res_drain_ui_events(AethelResonanzPlug *plug, const clap_output_events_t *out) noexcept {
     UiParamEvent uev{};
     while (plug->ui_queue.pop(uev)) {
         if (uev.type == UiParamEvent::Change) {
@@ -228,7 +234,6 @@ static void beton_drain_ui_events(AethelBetonPlug *plug, const clap_output_event
             g.header.time = 0;
             g.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
             g.header.type = (uev.type == UiParamEvent::Begin) ? CLAP_EVENT_PARAM_GESTURE_BEGIN : CLAP_EVENT_PARAM_GESTURE_END;
-            g.header.flags = 0;
             g.param_id = uev.param_id;
             out->try_push(out, &g.header);
         } else {
@@ -237,20 +242,22 @@ static void beton_drain_ui_events(AethelBetonPlug *plug, const clap_output_event
             pv.header.time = 0;
             pv.header.space_id = CLAP_CORE_EVENT_SPACE_ID;
             pv.header.type = CLAP_EVENT_PARAM_VALUE;
-            pv.header.flags = 0;
             pv.param_id = uev.param_id;
-            pv.cookie = nullptr;
-            pv.note_id = -1;
-            pv.port_index = -1;
-            pv.channel = -1;
-            pv.key = -1;
+            pv.note_id = -1; pv.port_index = -1; pv.channel = -1; pv.key = -1;
             pv.value = uev.value;
             out->try_push(out, &pv.header);
         }
     }
 }
 
-static void beton_process_event(AethelBetonPlug *plug, const clap_event_header_t *hdr) noexcept {
+static void res_handle_note_on(AethelResonanzPlug *plug, int key) noexcept {
+    if (plug->midi_chord.note_on(key)) {
+        const float norm = static_cast<float>(midi_to_pitch_norm(key));
+        plug->p_pitch.store(norm, std::memory_order_relaxed);
+    }
+}
+
+static void res_process_event(AethelResonanzPlug *plug, const clap_event_header_t *hdr) noexcept {
     if (!hdr || hdr->space_id != CLAP_CORE_EVENT_SPACE_ID) return;
     if (hdr->type == CLAP_EVENT_PARAM_VALUE) {
         const auto *ev = reinterpret_cast<const clap_event_param_value_t *>(hdr);
@@ -261,37 +268,53 @@ static void beton_process_event(AethelBetonPlug *plug, const clap_event_header_t
             plug->mod[ev->param_id] = static_cast<float>(ev->amount);
         }
     } else if (hdr->type == CLAP_EVENT_NOTE_ON) {
-        // MIDI keyboard retunes the 4-tap concrete chamber live!
         const auto *nev = reinterpret_cast<const clap_event_note_t *>(hdr);
-        const float norm = static_cast<float>(midi_to_pitch_norm(nev->key));
-        plug->p_pitch.store(norm, std::memory_order_relaxed);
+        res_handle_note_on(plug, nev->key);
+    } else if (hdr->type == CLAP_EVENT_NOTE_OFF || hdr->type == CLAP_EVENT_NOTE_CHOKE) {
+        const auto *nev = reinterpret_cast<const clap_event_note_t *>(hdr);
+        plug->midi_chord.note_off(nev->key);
+    } else if (hdr->type == CLAP_EVENT_MIDI) {
+        // Raw 3-byte MIDI support (ensures Piano Roll / Tracker routing works in EVERY DAW!)
+        const auto *mev = reinterpret_cast<const clap_event_midi_t *>(hdr);
+        const uint8_t st = mev->data[0] & 0xF0u;
+        if (st == 0x90u && mev->data[2] > 0u) {
+            res_handle_note_on(plug, static_cast<int>(mev->data[1]));
+        } else if (st == 0x80u || (st == 0x90u && mev->data[2] == 0u)) {
+            plug->midi_chord.note_off(static_cast<int>(mev->data[1]));
+        } else if (st == 0xE0u) {
+            const int bend14 = (static_cast<int>(mev->data[2]) << 7) | static_cast<int>(mev->data[1]);
+            plug->midi_chord.pitch_bend_semi = (static_cast<float>(bend14 - 8192) / 8192.0f) * 2.0f;
+        }
     }
 }
 
-void beton_flush(const clap_plugin_t *plugin, const clap_input_events_t *in, const clap_output_events_t *out) {
+void res_flush(const clap_plugin_t *plugin, const clap_input_events_t *in, const clap_output_events_t *out) {
     if (!plugin) return;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
-    beton_drain_ui_events(plug, out);
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
+    res_drain_ui_events(plug, out);
     if (in) {
         const uint32_t sz = in->size(in);
-        for (uint32_t i = 0; i < sz; ++i) beton_process_event(plug, in->get(in, i));
+        for (uint32_t i = 0; i < sz; ++i) res_process_event(plug, in->get(in, i));
+    }
+    if (plug->clear_poly_req.exchange(false, std::memory_order_acq_rel)) {
+        plug->midi_chord.clear_poly_chord();
     }
     if (plug->state_dirty.exchange(false, std::memory_order_acq_rel) || !plug->active) {
         plug->snap_smoothed();
     }
 }
 
-static const clap_plugin_params_t s_beton_params = {
-    beton_param_count, beton_param_get_info, beton_param_get_value,
-    beton_param_value_to_text, beton_param_text_to_value, beton_flush
+static const clap_plugin_params_t s_res_params = {
+    res_param_count, res_param_get_info, res_param_get_value,
+    res_param_value_to_text, res_param_text_to_value, res_flush
 };
 
 // ============================================================================
-// Audio & Note Ports (MIDI Tuning!)
+// Audio & Note Ports (1-Note & 4-Voice Polyphonic MIDI Chords!)
 // ============================================================================
 
-uint32_t beton_audio_ports_count(const clap_plugin_t *, bool) { return 1; }
-bool beton_audio_ports_get(const clap_plugin_t *, uint32_t index, bool is_input, clap_audio_port_info_t *info) {
+uint32_t res_audio_ports_count(const clap_plugin_t *, bool) { return 1; }
+bool res_audio_ports_get(const clap_plugin_t *, uint32_t index, bool is_input, clap_audio_port_info_t *info) {
     if (index > 0 || !info) return false;
     std::memset(info, 0, sizeof(*info));
     info->id = is_input ? 0 : 1;
@@ -302,38 +325,38 @@ bool beton_audio_ports_get(const clap_plugin_t *, uint32_t index, bool is_input,
     info->in_place_pair = is_input ? 1 : 0;
     return true;
 }
-static const clap_plugin_audio_ports_t s_beton_audio_ports = {beton_audio_ports_count, beton_audio_ports_get};
+static const clap_plugin_audio_ports_t s_res_audio_ports = {res_audio_ports_count, res_audio_ports_get};
 
-uint32_t beton_note_ports_count(const clap_plugin_t *, bool is_input) { return is_input ? 1u : 0u; }
-bool beton_note_ports_get(const clap_plugin_t *, uint32_t index, bool is_input, clap_note_port_info_t *info) {
+uint32_t res_note_ports_count(const clap_plugin_t *, bool is_input) { return is_input ? 1u : 0u; }
+bool res_note_ports_get(const clap_plugin_t *, uint32_t index, bool is_input, clap_note_port_info_t *info) {
     if (!is_input || index > 0 || !info) return false;
     std::memset(info, 0, sizeof(*info));
     info->id = 0;
     info->supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
     info->preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
-    std::strncpy(info->name, "MIDI Pitch Tune", sizeof(info->name) - 1);
+    std::strncpy(info->name, "MIDI Chord / Pitch", sizeof(info->name) - 1);
     return true;
 }
-static const clap_plugin_note_ports_t s_beton_note_ports = {beton_note_ports_count, beton_note_ports_get};
+static const clap_plugin_note_ports_t s_res_note_ports = {res_note_ports_count, res_note_ports_get};
 
 // ============================================================================
 // State Save / Load
 // ============================================================================
 
 #pragma pack(push, 1)
-struct BetonState {
-    uint32_t magic;   // 'BETN'
+struct ResonanzState {
+    uint32_t magic;   // 'RESZ'
     uint32_t version; // 1
     float pitch, res, damp, smear, drive, mix;
     int32_t voicing;
 };
 #pragma pack(pop)
 
-bool beton_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
+bool res_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream) {
     if (!plugin || !stream) return false;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
-    BetonState st{};
-    st.magic = 0x4245544Eu;
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
+    ResonanzState st{};
+    st.magic = 0x5245535Au; // 'RESZ'
     st.version = 1;
     st.pitch   = plug->p_pitch.load(std::memory_order_acquire);
     st.res     = plug->p_res.load(std::memory_order_acquire);
@@ -352,10 +375,10 @@ bool beton_state_save(const clap_plugin_t *plugin, const clap_ostream_t *stream)
     return true;
 }
 
-bool beton_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
+bool res_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream) {
     if (!plugin || !stream) return false;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
-    BetonState st{};
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
+    ResonanzState st{};
     char *ptr = reinterpret_cast<char *>(&st);
     int64_t rem = sizeof(st);
     while (rem > 0) {
@@ -363,7 +386,7 @@ bool beton_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream)
         if (r <= 0) return false;
         ptr += r; rem -= r;
     }
-    if (st.magic != 0x4245544Eu || st.version != 1) return false;
+    if ((st.magic != 0x5245535Au && st.magic != 0x4245544Eu) || st.version != 1) return false;
     plug->store_param_val(pid_ROOT_PITCH, st.pitch);
     plug->store_param_val(pid_RESONANCE,  st.res);
     plug->store_param_val(pid_DAMPING,    st.damp);
@@ -379,32 +402,32 @@ bool beton_state_load(const clap_plugin_t *plugin, const clap_istream_t *stream)
     return true;
 }
 
-static const clap_plugin_state_t s_beton_state = {beton_state_save, beton_state_load};
+static const clap_plugin_state_t s_res_state = {res_state_save, res_state_load};
 
-uint32_t beton_latency_get(const clap_plugin_t *) { return 0; }
-static const clap_plugin_latency_t s_beton_latency = {beton_latency_get};
+uint32_t res_latency_get(const clap_plugin_t *) { return 0; }
+static const clap_plugin_latency_t s_res_latency = {res_latency_get};
 
 // ============================================================================
-// Anti-Skeuomorphic CAD UI — Live 4-Pillar Modal Chamber + Reverse Grain Cloud
+// Anti-Skeuomorphic Laboratory CAD UI — Analytical Modal Comb + MIDI Chord HUD
 // ============================================================================
 
-static std::unique_ptr<AethelCadUi> create_beton_ui(AethelBetonPlug *plug) {
+static std::unique_ptr<AethelCadUi> create_resonanz_ui(AethelResonanzPlug *plug) {
     PluginUiSpec spec{};
     spec.brand = "AETHEL";
-    spec.title = "BETON";
+    spec.title = "RESONANZ";
     spec.catalog_id = "P02";
-    spec.subtitle = "4-TAP MODAL COMB RESONATOR  /  REVERSE -1 OCT GRAIN BUFFER";
+    spec.subtitle = "4-TAP MODAL COMB RESONATOR  /  POLY MIDI CHORD + REVERSE GRAIN";
     spec.param_count = kParamCount;
     spec.accent = Color::hex(0xE04A2E);  // Braun Signal Vermilion
     spec.accent2 = Color::hex(0x8FA8B8); // Oscilloscope Cold Steel
 
     spec.presets = {
-        {"CONCRETE HALO",     {0.36, 0.78, 0.42, 0.58, 0.35, 0.85, 0.0}},
-        {"TRESOR DUB CHORD",  {0.11, 0.84, 0.28, 0.44, 0.48, 0.76, 1.0}},
-        {"BRUTALIST MONOLITH",{0.06, 0.90, 0.36, 0.68, 0.52, 0.88, 2.0}},
-        {"METAL PLATE WASH",  {0.58, 0.76, 0.72, 0.82, 0.40, 0.84, 3.0}},
-        {"TIGHT ROOM SLAP",   {0.53, 0.32, 0.60, 0.14, 0.22, 0.45, 0.0}},
-        {"SUB OCTAVE GHOST",  {0.00, 0.68, 0.22, 0.94, 0.62, 0.92, 1.0}}
+        {"CATHEDRAL HALO",  {0.36, 0.78, 0.42, 0.58, 0.35, 0.85, 0.0}},
+        {"BERLIN DUB CHORD",{0.11, 0.84, 0.28, 0.44, 0.48, 0.76, 1.0}},
+        {"FIFTH MONOLITH",  {0.06, 0.90, 0.36, 0.68, 0.52, 0.88, 2.0}},
+        {"METAL PLATE WASH",{0.58, 0.76, 0.72, 0.82, 0.40, 0.84, 3.0}},
+        {"TIGHT CHAMBER",   {0.53, 0.32, 0.60, 0.14, 0.22, 0.45, 0.0}},
+        {"SUB OCTAVE CLOUD",{0.00, 0.68, 0.22, 0.94, 0.62, 0.92, 1.0}}
     };
 
     spec.mode_bar.enabled = true;
@@ -440,7 +463,7 @@ static std::unique_ptr<AethelCadUi> create_beton_ui(AethelBetonPlug *plug) {
         }
     };
     cb.format_param = [](uint32_t id, double val, char *buf, size_t sz) {
-        beton_param_value_to_text(nullptr, id, val, buf, static_cast<uint32_t>(sz));
+        res_param_value_to_text(nullptr, id, val, buf, static_cast<uint32_t>(sz));
     };
     cb.get_meters = [plug]() -> MeterSnapshot {
         return {plug->telemetry.in_peak.load(std::memory_order_relaxed),
@@ -454,20 +477,40 @@ static std::unique_ptr<AethelCadUi> create_beton_ui(AethelBetonPlug *plug) {
         const float smear = plug->p_smear.load(std::memory_order_relaxed);
         const int voicing = std::clamp(plug->p_voicing.load(std::memory_order_relaxed), 0, 3);
         const auto &vt = kVoicings[voicing];
-        const float root_hz = pitch_norm_to_hz(pitch);
         const float fb = 0.22f + std::pow(res, 0.78f) * 0.745f;
         const float lp_a = 0.055f + damp * damp * 0.55f;
 
-        // Calibrated Modal Spectrum Plot Frame (left dB scale, bottom Hz scale, bottom Grain Buffer strip)
+        const bool poly_midi = plug->telemetry.poly_midi_active.load(std::memory_order_relaxed);
+        float tap_freqs[4]{};
+        if (poly_midi) {
+            for (int t = 0; t < 4; ++t) {
+                tap_freqs[t] = std::max(24.0f, plug->telemetry.active_freq[t].load(std::memory_order_relaxed));
+            }
+        } else {
+            const float root_hz = pitch_norm_to_hz(pitch);
+            for (int t = 0; t < 4; ++t) tap_freqs[t] = root_hz * vt.ratio_l[t];
+        }
+
         const Rect plot{s.x + 36.0f, s.y + 22.0f, s.w - 50.0f, s.h - 74.0f};
         c.stroke_rect_sharp(plot, p.border);
 
-        // Top-left mathematical specification stamp
-        char spec_lbl[96]{};
-        std::snprintf(spec_lbl, sizeof(spec_lbl), "H(Z) = SUM G_K / (1 - %.2F*Z^-D_K)   //   %s", fb, vt.label);
-        c.draw_text(s.x + 12.0f, s.y + 7.5f, spec_lbl, 6.8f, p.text_sec, CadCanvas::Align::Left, 1.0f);
+        // Top-left mathematical specification / Live MIDI Chord stamp
+        char spec_lbl[112]{};
+        if (poly_midi) {
+            const int clen = std::clamp(plug->telemetry.chord_len.load(std::memory_order_relaxed), 2, 4);
+            char nstr[48]{};
+            size_t pos = 0;
+            for (int k = 0; k < clen; ++k) {
+                char nb[12]{};
+                format_midi_note_short(plug->telemetry.chord_notes[k].load(std::memory_order_relaxed), nb, sizeof(nb));
+                pos += static_cast<size_t>(std::snprintf(nstr + pos, sizeof(nstr) - pos, "%s%s", (k > 0 ? " " : ""), nb));
+            }
+            std::snprintf(spec_lbl, sizeof(spec_lbl), "MIDI CHORD LOCK: [%s]   //   FB=%.2F", nstr, fb);
+        } else {
+            std::snprintf(spec_lbl, sizeof(spec_lbl), "H(Z) = SUM G_K / (1 - %.2F*Z^-D_K)   //   %s", fb, vt.label);
+        }
+        c.draw_text(s.x + 12.0f, s.y + 7.5f, spec_lbl, 6.8f, poly_midi ? p.accent : p.text_sec, CadCanvas::Align::Left, 1.05f);
 
-        // Calibrated Y-axis dB grid (+12, 0, -12, -24 dB)
         static constexpr float kDbTicks[4] = {12.0f, 0.0f, -12.0f, -24.0f};
         static constexpr const char *kDbNames[4] = {"+12", "0", "-12", "-24"};
         auto db_to_y = [&](float db) -> float {
@@ -480,7 +523,6 @@ static std::unique_ptr<AethelCadUi> create_beton_ui(AethelBetonPlug *plug) {
             c.draw_text(plot.x - 5.0f, gy - 3.0f, kDbNames[i], 5.8f, p.text_dim, CadCanvas::Align::Right, 0.95f);
         }
 
-        // Calibrated X-axis log frequency grid (50 Hz .. 4000 Hz)
         const float f_min = 45.0f, f_max = 4000.0f;
         const float log_span = std::log2(f_max / f_min);
         auto hz_to_x = [&](float hz) -> float {
@@ -496,14 +538,13 @@ static std::unique_ptr<AethelCadUi> create_beton_ui(AethelBetonPlug *plug) {
                         (i == 6) ? CadCanvas::Align::Right : CadCanvas::Align::Center, 0.95f);
         }
 
-        // 1. Analytical 4-Tap Damped Comb-Resonator Magnitude Spectrum |H(e^jw)|
+        // Analytical 4-Tap Damped Comb Magnitude Spectrum |H(e^jw)|
         const int npts = 220;
         float prev_x = 0.0f, prev_y = 0.0f;
         for (int i = 0; i <= npts; ++i) {
             const float u = static_cast<float>(i) / static_cast<float>(npts);
             const float f = f_min * std::exp2(u * log_span);
             const float w = 6.28318530718f * f / 48000.0f;
-            // 1-pole loop damping transfer H_lp(e^jw) = a / (1 - (1-a)*e^-jw)
             const float oma = 1.0f - lp_a;
             const float lr = 1.0f - oma * std::cos(w);
             const float li = oma * std::sin(w);
@@ -512,53 +553,48 @@ static std::unique_ptr<AethelCadUi> create_beton_ui(AethelBetonPlug *plug) {
 
             float sum_re = 0.0f, sum_im = 0.0f;
             for (int t = 0; t < 4; ++t) {
-                const float f_t = root_hz * vt.ratio_l[t];
-                const float delay_rad = 6.28318530718f * (f / f_t);
+                const float delay_rad = 6.28318530718f * (f / tap_freqs[t]);
                 const float r_eff = std::min(0.955f, fb * lp_mag);
                 const float ph = delay_rad - lp_ph;
                 const float dr = 1.0f - r_eff * std::cos(ph);
                 const float di = r_eff * std::sin(ph);
                 const float d2 = std::max(1e-4f, dr * dr + di * di);
-                sum_re += vt.gain[t] * (dr / d2);
-                sum_im += vt.gain[t] * (-di / d2);
+                const float g_t = poly_midi ? 0.27f : vt.gain[t];
+                sum_re += g_t * (dr / d2);
+                sum_im += g_t * (-di / d2);
             }
             const float mag = std::sqrt(sum_re * sum_re + sum_im * sum_im) * 0.55f;
             const float db = 20.0f * std::log10(std::max(1e-4f, mag));
             const float px = plot.x + u * plot.w;
             const float py = db_to_y(db);
 
-            // Subtle vertical spectrum hatch fill under peaks
             if ((i % 2) == 0 && py < plot.bottom() - 2.0f) {
                 c.draw_vline(px, py + 1.0f, plot.bottom() - 1.0f, p.accent2.with_alpha(24));
             }
             if (i > 0) {
                 c.draw_line_aa(prev_x, prev_y, px, py, 0.72f, p.text_pri.with_alpha(220));
             }
-            prev_x = px;
-            prev_y = py;
+            prev_x = px; prev_y = py;
         }
 
-        // 2. 4 Primary Modal Pole Stems + Live Excitation Telemetry Markers
+        // 4 Primary Modal Pole Stems + Live Excitation Telemetry Markers
         for (int t = 0; t < 4; ++t) {
-            const float freq = root_hz * vt.ratio_l[t];
-            const float px = hz_to_x(freq);
+            const float px = hz_to_x(tap_freqs[t]);
             const float env = std::clamp(plug->telemetry.pillar_env[t].load(std::memory_order_relaxed) * 1.3f, 0.0f, 1.0f);
             const float stem_top = plot.bottom() - std::max(8.0f, (plot.h - 14.0f) * (0.20f + 0.78f * env));
             c.draw_vline(px, stem_top, plot.bottom() - 1.0f, p.accent.with_alpha(200));
             c.fill_rect(std::round(px) - 2.0f, std::round(stem_top) - 1.0f, 5.0f, 3.0f, p.accent);
         }
 
-        // 3. Bottom Strip: Dual-Grain Buffer Telemetry + Exact Modal Delay Table (D1..D4 ms)
+        // Bottom Strip: Exact Modal Delay Table (M1..M4 ms) + Dual-Grain Timeline
         const float strip_y = s.bottom() - 34.0f;
         c.draw_hline(s.x, s.right(), strip_y, p.border);
 
         char delay_tbl[128]{};
         std::snprintf(delay_tbl, sizeof(delay_tbl),
-                      "M1:%.1FMS   M2:%.1FMS   M3:%.1FMS   M4:%.1FMS",
-                      1000.0f / (root_hz * vt.ratio_l[0]),
-                      1000.0f / (root_hz * vt.ratio_l[1]),
-                      1000.0f / (root_hz * vt.ratio_l[2]),
-                      1000.0f / (root_hz * vt.ratio_l[3]));
+                      "M1:%.1FMS  M2:%.1FMS  M3:%.1FMS  M4:%.1FMS",
+                      1000.0f / tap_freqs[0], 1000.0f / tap_freqs[1],
+                      1000.0f / tap_freqs[2], 1000.0f / tap_freqs[3]);
         c.draw_text(s.x + 12.0f, strip_y + 7.0f, delay_tbl, 6.4f, p.text_sec, CadCanvas::Align::Left, 0.95f);
 
         const float grain_ms = 95.0f + smear * 210.0f;
@@ -566,10 +602,7 @@ static std::unique_ptr<AethelCadUi> create_beton_ui(AethelBetonPlug *plug) {
         std::snprintf(grain_lbl, sizeof(grain_lbl), "GRAIN WIN:%.0FMS  FWD:+1.0X  REV:-0.5X", grain_ms);
         c.draw_text(s.right() - 12.0f, strip_y + 7.0f, grain_lbl, 6.4f, p.text_dim, CadCanvas::Align::Right, 0.95f);
 
-        // Live Hann Window Envelopes in bottom-most 12px buffer timeline
-        const float g_x0 = s.x + 12.0f;
-        const float g_w = s.w - 24.0f;
-        const float g_bot = s.bottom() - 5.0f;
+        const float g_x0 = s.x + 12.0f, g_w = s.w - 24.0f, g_bot = s.bottom() - 5.0f;
         const float ph0 = plug->telemetry.grain_phase0.load(std::memory_order_relaxed);
         const float ph1 = plug->telemetry.grain_phase1.load(std::memory_order_relaxed);
         const float g_env = std::clamp(plug->telemetry.grain_env.load(std::memory_order_relaxed) * 1.4f, 0.15f, 1.0f);
@@ -581,8 +614,7 @@ static std::unique_ptr<AethelCadUi> create_beton_ui(AethelBetonPlug *plug) {
             for (int k = 0; k <= segs; ++k) {
                 const float t = static_cast<float>(k) / static_cast<float>(segs);
                 const float x = g_x0 + std::clamp(center_u + (t - 0.5f) * width_u, 0.0f, 1.0f) * g_w;
-                const float h = 0.5f * (1.0f - std::cos(6.2831853f * t)) * 10.0f * amp;
-                const float y = g_bot - h;
+                const float y = g_bot - 0.5f * (1.0f - std::cos(6.2831853f * t)) * 10.0f * amp;
                 if (k > 0) c.draw_line_aa(lx, ly, x, y, 0.65f, col);
                 lx = x; ly = y;
             }
@@ -596,36 +628,36 @@ static std::unique_ptr<AethelCadUi> create_beton_ui(AethelBetonPlug *plug) {
     return std::make_unique<AethelCadUi>(std::move(spec), std::move(cb));
 }
 
-bool beton_gui_is_api_supported(const clap_plugin_t *, const char *api, bool is_floating) {
+bool res_gui_is_api_supported(const clap_plugin_t *, const char *api, bool is_floating) {
     return NativeWindowBridge::is_api_supported(api, is_floating);
 }
-bool beton_gui_get_preferred_api(const clap_plugin_t *, const char **api, bool *is_floating) {
+bool res_gui_get_preferred_api(const clap_plugin_t *, const char **api, bool *is_floating) {
     if (api) *api = NativeWindowBridge::preferred_api();
     if (is_floating) *is_floating = false;
     return true;
 }
-bool beton_gui_create(const clap_plugin_t *plugin, const char *api, bool is_floating) {
+bool res_gui_create(const clap_plugin_t *plugin, const char *api, bool is_floating) {
     if (!plugin || !NativeWindowBridge::is_api_supported(api, is_floating)) return false;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
-    plug->gui = std::make_unique<NativeWindowBridge>(plug->host, create_beton_ui(plug));
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
+    plug->gui = std::make_unique<NativeWindowBridge>(plug->host, create_resonanz_ui(plug));
     return plug->gui != nullptr;
 }
-void beton_gui_destroy(const clap_plugin_t *plugin) {
+void res_gui_destroy(const clap_plugin_t *plugin) {
     if (!plugin) return;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     plug->gui.reset();
 }
-bool beton_gui_set_scale(const clap_plugin_t *, double) { return false; }
-bool beton_gui_get_size(const clap_plugin_t *plugin, uint32_t *w, uint32_t *h) {
+bool res_gui_set_scale(const clap_plugin_t *, double) { return false; }
+bool res_gui_get_size(const clap_plugin_t *plugin, uint32_t *w, uint32_t *h) {
     if (!plugin) return false;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     if (plug->gui) return plug->gui->get_size(w, h);
     if (w) *w = AethelCadUi::kLogicalWidth;
     if (h) *h = AethelCadUi::kLogicalHeight;
     return true;
 }
-bool beton_gui_can_resize(const clap_plugin_t *) { return true; }
-bool beton_gui_get_resize_hints(const clap_plugin_t *, clap_gui_resize_hints_t *hints) {
+bool res_gui_can_resize(const clap_plugin_t *) { return true; }
+bool res_gui_get_resize_hints(const clap_plugin_t *, clap_gui_resize_hints_t *hints) {
     if (!hints) return false;
     hints->can_resize_horizontally = true;
     hints->can_resize_vertically = true;
@@ -634,80 +666,81 @@ bool beton_gui_get_resize_hints(const clap_plugin_t *, clap_gui_resize_hints_t *
     hints->aspect_ratio_height = AethelCadUi::kLogicalHeight;
     return true;
 }
-bool beton_gui_adjust_size(const clap_plugin_t *, uint32_t *w, uint32_t *h) {
+bool res_gui_adjust_size(const clap_plugin_t *, uint32_t *w, uint32_t *h) {
     if (!w || !h) return false;
     const float sc = std::clamp(static_cast<float>(*w) / static_cast<float>(AethelCadUi::kLogicalWidth), 1.0f, 2.0f);
     *w = static_cast<uint32_t>(std::lround(AethelCadUi::kLogicalWidth * sc));
     *h = static_cast<uint32_t>(std::lround(AethelCadUi::kLogicalHeight * sc));
     return true;
 }
-bool beton_gui_set_size(const clap_plugin_t *plugin, uint32_t w, uint32_t h) {
+bool res_gui_set_size(const clap_plugin_t *plugin, uint32_t w, uint32_t h) {
     if (!plugin) return false;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     return plug && plug->gui && plug->gui->set_size(w, h);
 }
-bool beton_gui_set_parent(const clap_plugin_t *plugin, const clap_window_t *window) {
+bool res_gui_set_parent(const clap_plugin_t *plugin, const clap_window_t *window) {
     if (!plugin) return false;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     return plug->gui && plug->gui->set_parent(window);
 }
-bool beton_gui_set_transient(const clap_plugin_t *, const clap_window_t *) { return false; }
-void beton_gui_suggest_title(const clap_plugin_t *, const char *) {}
-bool beton_gui_show(const clap_plugin_t *plugin) {
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+bool res_gui_set_transient(const clap_plugin_t *, const clap_window_t *) { return false; }
+void res_gui_suggest_title(const clap_plugin_t *, const char *) {}
+bool res_gui_show(const clap_plugin_t *plugin) {
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     return plug->gui && plug->gui->show();
 }
-bool beton_gui_hide(const clap_plugin_t *plugin) {
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+bool res_gui_hide(const clap_plugin_t *plugin) {
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     return plug->gui && plug->gui->hide();
 }
 
-static const clap_plugin_gui_t s_beton_gui = {
-    beton_gui_is_api_supported, beton_gui_get_preferred_api, beton_gui_create, beton_gui_destroy,
-    beton_gui_set_scale, beton_gui_get_size, beton_gui_can_resize, beton_gui_get_resize_hints,
-    beton_gui_adjust_size, beton_gui_set_size, beton_gui_set_parent, beton_gui_set_transient,
-    beton_gui_suggest_title, beton_gui_show, beton_gui_hide
+static const clap_plugin_gui_t s_res_gui = {
+    res_gui_is_api_supported, res_gui_get_preferred_api, res_gui_create, res_gui_destroy,
+    res_gui_set_scale, res_gui_get_size, res_gui_can_resize, res_gui_get_resize_hints,
+    res_gui_adjust_size, res_gui_set_size, res_gui_set_parent, res_gui_set_transient,
+    res_gui_suggest_title, res_gui_show, res_gui_hide
 };
 
-void beton_on_timer(const clap_plugin_t *plugin, clap_id timer_id) {
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+void res_on_timer(const clap_plugin_t *plugin, clap_id timer_id) {
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     if (plug && plug->gui) plug->gui->on_timer(timer_id);
 }
-static const clap_plugin_timer_support_t s_beton_timer = {beton_on_timer};
+static const clap_plugin_timer_support_t s_res_timer = {res_on_timer};
 
-void beton_on_posix_fd(const clap_plugin_t *plugin, int fd, clap_posix_fd_flags_t) {
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+void res_on_posix_fd(const clap_plugin_t *plugin, int fd, clap_posix_fd_flags_t) {
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     if (plug && plug->gui) plug->gui->on_posix_fd(fd);
 }
-static const clap_plugin_posix_fd_support_t s_beton_fd = {beton_on_posix_fd};
+static const clap_plugin_posix_fd_support_t s_res_fd = {res_on_posix_fd};
 
 // ============================================================================
 // Lifecycle & Audio Processing
 // ============================================================================
 
-bool beton_init(const clap_plugin_t *plugin) {
+bool res_init(const clap_plugin_t *plugin) {
     if (!plugin) return false;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     if (!plug || !plug->host) return false;
     plug->host_params = static_cast<const clap_host_params_t *>(plug->host->get_extension(plug->host, CLAP_EXT_PARAMS));
     return true;
 }
 
-void beton_destroy(const clap_plugin_t *plugin) {
+void res_destroy(const clap_plugin_t *plugin) {
     if (!plugin) return;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     plug->gui.reset();
     delete plug;
 }
 
-bool beton_activate(const clap_plugin_t *plugin, double sr, uint32_t, uint32_t) {
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+bool res_activate(const clap_plugin_t *plugin, double sr, uint32_t, uint32_t) {
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     plug->sample_rate = (sr > 1.0 && std::isfinite(sr)) ? sr : 48000.0;
     plug->shell.set_base_sample_rate(plug->sample_rate);
     const bool want_2x = plug->shell_params.hq_2x.load(std::memory_order_relaxed);
     plug->shell.sync_oversampling_rate(want_2x, [&](double eff_sr) { plug->dsp.set_sample_rate(eff_sr); });
     if (!want_2x) plug->dsp.set_sample_rate(plug->sample_rate);
     plug->dsp.reset();
+    plug->midi_chord.reset();
     std::memset(plug->mod, 0, sizeof(plug->mod));
     plug->update_smooth_coeff();
     plug->snap_smoothed();
@@ -716,28 +749,32 @@ bool beton_activate(const clap_plugin_t *plugin, double sr, uint32_t, uint32_t) 
     return true;
 }
 
-void beton_deactivate(const clap_plugin_t *plugin) {
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+void res_deactivate(const clap_plugin_t *plugin) {
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     if (plug) plug->active = false;
 }
 
-bool beton_start_processing(const clap_plugin_t *) { return true; }
-void beton_stop_processing(const clap_plugin_t *) {}
+bool res_start_processing(const clap_plugin_t *) { return true; }
+void res_stop_processing(const clap_plugin_t *) {}
 
-void beton_reset(const clap_plugin_t *plugin) {
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+void res_reset(const clap_plugin_t *plugin) {
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
     plug->dsp.reset();
     plug->shell.reset();
+    plug->midi_chord.reset();
     std::memset(plug->mod, 0, sizeof(plug->mod));
     plug->snap_smoothed();
 }
 
-clap_process_status beton_process(const clap_plugin_t *plugin, const clap_process_t *process) {
+clap_process_status res_process(const clap_plugin_t *plugin, const clap_process_t *process) {
     audio_core::platform::ScopedNoDenormals no_denormals;
     if (!plugin || !process) return CLAP_PROCESS_ERROR;
-    auto *plug = static_cast<AethelBetonPlug *>(plugin->plugin_data);
+    auto *plug = static_cast<AethelResonanzPlug *>(plugin->plugin_data);
 
-    beton_drain_ui_events(plug, process->out_events);
+    res_drain_ui_events(plug, process->out_events);
+    if (plug->clear_poly_req.exchange(false, std::memory_order_acq_rel)) {
+        plug->midi_chord.clear_poly_chord();
+    }
     if (plug->state_dirty.exchange(false, std::memory_order_acq_rel)) {
         plug->snap_smoothed();
     }
@@ -745,7 +782,7 @@ clap_process_status beton_process(const clap_plugin_t *plugin, const clap_proces
     const uint32_t nframes = process->frames_count;
     const uint32_t nev = process->in_events ? process->in_events->size(process->in_events) : 0;
     if (nframes == 0) {
-        for (uint32_t i = 0; i < nev; ++i) beton_process_event(plug, process->in_events->get(process->in_events, i));
+        for (uint32_t i = 0; i < nev; ++i) res_process_event(plug, process->in_events->get(process->in_events, i));
         return CLAP_PROCESS_CONTINUE;
     }
 
@@ -781,11 +818,13 @@ clap_process_status beton_process(const clap_plugin_t *plugin, const clap_proces
     const bool is_byp = plug->shell_params.bypass.load(std::memory_order_relaxed);
     const bool is_delta = plug->shell_params.delta.load(std::memory_order_relaxed);
 
+    static constexpr float kPolyGains[4] = {0.28f, 0.27f, 0.25f, 0.23f};
+
     for (uint32_t i = 0; i < nframes;) {
         while (ev_idx < nev && next_ev <= i) {
             const clap_event_header_t *hdr = process->in_events->get(process->in_events, ev_idx);
             if (hdr && hdr->time > i) { next_ev = std::min(hdr->time, nframes); break; }
-            beton_process_event(plug, hdr);
+            res_process_event(plug, hdr);
             ++ev_idx;
             next_ev = (ev_idx < nev && process->in_events->get(process->in_events, ev_idx))
                           ? std::min(process->in_events->get(process->in_events, ev_idx)->time, nframes)
@@ -800,6 +839,7 @@ clap_process_status beton_process(const clap_plugin_t *plugin, const clap_proces
         const float t_drive = std::clamp(plug->p_drive.load(std::memory_order_relaxed) + plug->mod[4], 0.0f, 1.0f);
         const float t_mix   = std::clamp(plug->p_mix.load(std::memory_order_relaxed) + plug->mod[5], 0.0f, 1.0f);
         const int32_t voicing = plug->p_voicing.load(std::memory_order_relaxed);
+        const float *gains = plug->midi_chord.poly_chord_active ? kPolyGains : kVoicings[std::clamp(voicing, 0, 3)].gain;
 
         for (; i < end_f; ++i) {
             plug->sm_pitch += c * (t_pitch - plug->sm_pitch);
@@ -809,6 +849,9 @@ clap_process_status beton_process(const clap_plugin_t *plugin, const clap_proces
             plug->sm_drive += c * (t_drive - plug->sm_drive);
             plug->sm_mix   += c * (t_mix   - plug->sm_mix);
 
+            float fl[4], fr[4];
+            plug->midi_chord.compute_modal_freqs(plug->sm_pitch, voicing, fl, fr);
+
             const float il = in_l[i], ir = in_r[i];
             in_pk = std::max(in_pk, std::max(std::abs(il), std::abs(ir)));
 
@@ -816,8 +859,10 @@ clap_process_status beton_process(const clap_plugin_t *plugin, const clap_proces
             plug->shell.process_frame(
                 il, ir, routing, is_byp, is_delta,
                 [&](float xl, float xr, float &yl, float &yr) noexcept {
-                    plug->dsp.process_sample(xl, xr, plug->sm_pitch, plug->sm_res, plug->sm_damp,
-                                             plug->sm_smear, plug->sm_drive, plug->sm_mix, voicing, yl, yr);
+                    plug->dsp.process_sample_freqs(xl, xr, fl, fr, gains,
+                                                   plug->sm_res, plug->sm_damp,
+                                                   plug->sm_smear, plug->sm_drive, plug->sm_mix,
+                                                   yl, yr);
                 },
                 ol, or_);
             out_pk = std::max(out_pk, std::max(std::abs(ol), std::abs(or_)));
@@ -826,73 +871,73 @@ clap_process_status beton_process(const clap_plugin_t *plugin, const clap_proces
         }
     }
 
-    plug->dsp.publish_telemetry(plug->telemetry, in_pk, out_pk);
+    plug->dsp.publish_telemetry(plug->telemetry, plug->midi_chord, in_pk, out_pk);
     return CLAP_PROCESS_CONTINUE;
 }
 
-const void *beton_get_extension(const clap_plugin_t *, const char *id) {
+const void *res_get_extension(const clap_plugin_t *, const char *id) {
     if (!id) return nullptr;
-    if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS))      return &s_beton_audio_ports;
-    if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS))       return &s_beton_note_ports;
-    if (!std::strcmp(id, CLAP_EXT_PARAMS))           return &s_beton_params;
-    if (!std::strcmp(id, CLAP_EXT_STATE))            return &s_beton_state;
-    if (!std::strcmp(id, CLAP_EXT_LATENCY))          return &s_beton_latency;
-    if (!std::strcmp(id, CLAP_EXT_GUI))              return &s_beton_gui;
-    if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT))    return &s_beton_timer;
-    if (!std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT)) return &s_beton_fd;
+    if (!std::strcmp(id, CLAP_EXT_AUDIO_PORTS))      return &s_res_audio_ports;
+    if (!std::strcmp(id, CLAP_EXT_NOTE_PORTS))       return &s_res_note_ports;
+    if (!std::strcmp(id, CLAP_EXT_PARAMS))           return &s_res_params;
+    if (!std::strcmp(id, CLAP_EXT_STATE))            return &s_res_state;
+    if (!std::strcmp(id, CLAP_EXT_LATENCY))          return &s_res_latency;
+    if (!std::strcmp(id, CLAP_EXT_GUI))              return &s_res_gui;
+    if (!std::strcmp(id, CLAP_EXT_TIMER_SUPPORT))    return &s_res_timer;
+    if (!std::strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT)) return &s_res_fd;
     return nullptr;
 }
 
-void beton_on_main_thread(const clap_plugin_t *) {}
+void res_on_main_thread(const clap_plugin_t *) {}
 
-const clap_plugin_t *create_beton_plugin(const clap_host_t *host) {
-    auto *plug = new AethelBetonPlug();
+const clap_plugin_t *create_resonanz_plugin(const clap_host_t *host) {
+    auto *plug = new AethelResonanzPlug();
     plug->host = host;
-    plug->plugin.desc = &s_aethel_beton_desc;
+    plug->plugin.desc = &s_aethel_resonanz_desc;
     plug->plugin.plugin_data = plug;
-    plug->plugin.init = beton_init;
-    plug->plugin.destroy = beton_destroy;
-    plug->plugin.activate = beton_activate;
-    plug->plugin.deactivate = beton_deactivate;
-    plug->plugin.start_processing = beton_start_processing;
-    plug->plugin.stop_processing = beton_stop_processing;
-    plug->plugin.reset = beton_reset;
-    plug->plugin.process = beton_process;
-    plug->plugin.get_extension = beton_get_extension;
-    plug->plugin.on_main_thread = beton_on_main_thread;
+    plug->plugin.init = res_init;
+    plug->plugin.destroy = res_destroy;
+    plug->plugin.activate = res_activate;
+    plug->plugin.deactivate = res_deactivate;
+    plug->plugin.start_processing = res_start_processing;
+    plug->plugin.stop_processing = res_stop_processing;
+    plug->plugin.reset = res_reset;
+    plug->plugin.process = res_process;
+    plug->plugin.get_extension = res_get_extension;
+    plug->plugin.on_main_thread = res_on_main_thread;
     return &plug->plugin;
 }
 
 uint32_t factory_get_plugin_count(const clap_plugin_factory_t *) { return 1; }
 const clap_plugin_descriptor_t *factory_get_plugin_descriptor(const clap_plugin_factory_t *, uint32_t idx) {
-    return (idx == 0) ? &s_aethel_beton_desc : nullptr;
+    return (idx == 0) ? &s_aethel_resonanz_desc : nullptr;
 }
 const clap_plugin_t *factory_create_plugin(const clap_plugin_factory_t *, const clap_host_t *host, const char *plugin_id) {
     if (!host || !plugin_id || !clap_version_is_compatible(host->clap_version)) return nullptr;
-    return !std::strcmp(plugin_id, s_aethel_beton_desc.id) ? create_beton_plugin(host) : nullptr;
+    return !std::strcmp(plugin_id, s_aethel_resonanz_desc.id) ? create_resonanz_plugin(host) : nullptr;
 }
 
-static const clap_plugin_factory_t s_beton_factory = {
+static const clap_plugin_factory_t s_res_factory = {
     factory_get_plugin_count, factory_get_plugin_descriptor, factory_create_plugin
 };
 
 #ifdef AETHEL_HAS_CLAP_WRAPPER
 const char *factory_get_vst3_compatibility(const clap_plugin_factory_as_vst3 *) { return "[]"; }
-static const clap_plugin_factory_as_vst3_t s_beton_factory_as_vst3 = {
+static const clap_plugin_factory_as_vst3_t s_res_factory_as_vst3 = {
     nullptr, nullptr, nullptr, nullptr, factory_get_vst3_compatibility
 };
 #endif
 
 } // anonymous namespace
 
-bool aethel_beton_init(const char *) { return true; }
-void aethel_beton_deinit(void) {}
-const void *aethel_beton_get_factory(const char *factory_id) {
+bool aethel_resonanz_init(const char *) { return true; }
+void aethel_resonanz_deinit(void) {}
+const void *aethel_resonanz_get_factory(const char *factory_id) {
     if (!factory_id) return nullptr;
-    if (!std::strcmp(factory_id, CLAP_PLUGIN_FACTORY_ID)) return &s_beton_factory;
+    if (!std::strcmp(factory_id, CLAP_PLUGIN_FACTORY_ID)) return &s_res_factory;
 #ifdef AETHEL_HAS_CLAP_WRAPPER
-    if (!std::strcmp(factory_id, CLAP_PLUGIN_FACTORY_INFO_VST3)) return &s_beton_factory_as_vst3;
-    if (!std::strcmp(factory_id, CLAP_PLUGIN_FACTORY_INFO_VST3_V1)) return &s_beton_factory_as_vst3;
+    if (!std::strcmp(factory_id, CLAP_PLUGIN_FACTORY_INFO_VST3)) return &s_res_factory_as_vst3;
+    if (!std::strcmp(factory_id, CLAP_PLUGIN_FACTORY_INFO_VST3_V1)) return &s_res_factory_as_vst3;
 #endif
     return nullptr;
 }

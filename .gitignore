@@ -14,4 +14,4 @@ third_party/
 Thumbs.db
 test_dsp_shell
 test_liquid_ode_plugin
-test_beton_plugin
+test_resonanz_plugin

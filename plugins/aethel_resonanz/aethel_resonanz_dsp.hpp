@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 
-namespace aethel_beton {
+namespace aethel_resonanz {
 
 enum ParamIds : uint32_t {
     pid_ROOT_PITCH = 0,
@@ -22,10 +22,10 @@ enum ParamIds : uint32_t {
 constexpr uint32_t kParamCount = 7;
 
 enum VoicingMode : int32_t {
-    VOICING_CONCRETE_9TH  = 0,
-    VOICING_BERLIN_MINOR  = 1,
-    VOICING_BRUTALIST_5TH = 2,
-    VOICING_METAL_SLAB    = 3
+    VOICING_HARMONIC_9TH = 0,
+    VOICING_BERLIN_MINOR = 1,
+    VOICING_STACKED_5TH  = 2,
+    VOICING_INHARMONIC   = 3
 };
 
 struct ParamRange {
@@ -54,30 +54,37 @@ inline float clamp_param(uint32_t id, double val) noexcept {
     return std::clamp(static_cast<float>(val), kParamRanges[id].min_v, kParamRanges[id].max_v);
 }
 
+inline float midi_to_hz(float midi) noexcept {
+    return 440.0f * std::exp2((std::clamp(midi, 12.0f, 108.0f) - 69.0f) / 12.0f);
+}
+
 inline float pitch_norm_to_midi(double norm) noexcept {
     return 36.0f + std::clamp(static_cast<float>(norm), 0.0f, 1.0f) * 36.0f;
 }
 
 inline float pitch_norm_to_hz(double norm) noexcept {
-    const float midi = pitch_norm_to_midi(norm);
-    return 440.0f * std::exp2((midi - 69.0f) / 12.0f);
+    return midi_to_hz(pitch_norm_to_midi(norm));
 }
 
 inline double midi_to_pitch_norm(int midi_note) noexcept {
     return std::clamp((static_cast<double>(midi_note) - 36.0) / 36.0, 0.0, 1.0);
 }
 
-inline void format_pitch_note(double norm, char *buf, size_t sz) noexcept {
+inline void format_midi_note_short(int midi_note, char *buf, size_t sz) noexcept {
     static constexpr const char *kNotes[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-    const float midi = pitch_norm_to_midi(norm);
-    const int m_int = static_cast<int>(std::round(midi));
-    const int oct = (m_int / 12) - 1;
-    const int pc = ((m_int % 12) + 12) % 12;
-    const float hz = pitch_norm_to_hz(norm);
-    std::snprintf(buf, sz, "%s%d (%.0f HZ)", kNotes[pc], oct, hz);
+    const int oct = (midi_note / 12) - 1;
+    const int pc = ((midi_note % 12) + 12) % 12;
+    std::snprintf(buf, sz, "%s%d", kNotes[pc], oct);
 }
 
-// 4 Architectural Modal Voicings (L/R micro-detuned for wide stereo chamber shimmer)
+inline void format_pitch_note(double norm, char *buf, size_t sz) noexcept {
+    const int m_int = static_cast<int>(std::round(pitch_norm_to_midi(norm)));
+    char nbuf[12]{};
+    format_midi_note_short(m_int, nbuf, sizeof(nbuf));
+    std::snprintf(buf, sz, "%s (%.0f HZ)", nbuf, pitch_norm_to_hz(norm));
+}
+
+// 4 Modal Voicing Tables (micro-detuned L/R for natural wide stereo shimmer)
 struct VoicingTable {
     float ratio_l[4];
     float ratio_r[4];
@@ -86,19 +93,115 @@ struct VoicingTable {
 };
 
 constexpr VoicingTable kVoicings[4] = {
-    // 0: Concrete 9th — Root, Just 5th, Octave, Major 9th (signature Musique Concrete halo)
-    {{1.0000f, 1.4983f, 2.0020f, 2.2465f}, {1.0028f, 1.5022f, 1.9975f, 2.2535f}, {0.34f, 0.29f, 0.22f, 0.17f}, "CONCRETE 9TH"},
-    // 1: Berlin Minor — Root, Minor 3rd, 5th, Minor 7th (dark Dub-Techno chord)
+    {{1.0000f, 1.4983f, 2.0020f, 2.2465f}, {1.0028f, 1.5022f, 1.9975f, 2.2535f}, {0.34f, 0.29f, 0.22f, 0.17f}, "HARMONIC 9TH"},
     {{1.0000f, 1.1892f, 1.4983f, 1.7818f}, {1.0025f, 1.1924f, 1.5020f, 1.7780f}, {0.33f, 0.28f, 0.24f, 0.18f}, "BERLIN MINOR"},
-    // 2: Brutalist 5th — Root, 5th, Octave, 12th (cavernous power-fifth monolith)
-    {{1.0000f, 1.4983f, 2.0000f, 2.9966f}, {1.0030f, 1.5018f, 1.9965f, 3.0040f}, {0.35f, 0.29f, 0.22f, 0.16f}, "BRUTALIST 5TH"},
-    // 3: Metal Slab — Inharmonic architectural steel/concrete resonant modes
-    {{1.0000f, 1.4142f, 2.1310f, 2.8930f}, {1.0040f, 1.4190f, 2.1240f, 2.9020f}, {0.34f, 0.28f, 0.23f, 0.18f}, "METAL SLAB"}
+    {{1.0000f, 1.4983f, 2.0000f, 2.9966f}, {1.0030f, 1.5018f, 1.9965f, 3.0040f}, {0.35f, 0.29f, 0.22f, 0.16f}, "STACKED 5TH"},
+    {{1.0000f, 1.4142f, 2.1310f, 2.8930f}, {1.0040f, 1.4190f, 2.1240f, 2.9020f}, {0.34f, 0.28f, 0.23f, 0.18f}, "INHARMONIC"}
 };
 
-// Lock-free telemetry shared from audio thread -> CAD UI Physics Stage
-struct BetonTelemetry {
+// ============================================================================
+// Smart 4-Voice Polyphonic MIDI Chord Latch (Zero Allocation, RT-Safe)
+//   - 1 single note played -> tunes Fundamental F0 cleanly using active Voicing
+//   - 2..4 simultaneous notes -> locks M1..M4 directly to played Piano-Roll chord!
+//   - Chords latch after Note-Off until next Note-On cluster or Voicing tab click.
+// ============================================================================
+struct MidiChordTracker {
+    uint8_t held[128]{};
+    int held_count{0};
+    int chord_notes[4]{48, 55, 60, 62};
+    int chord_len{0};
+    bool poly_chord_active{false};
+    float pitch_bend_semi{0.0f};
+
+    void reset() noexcept {
+        for (int i = 0; i < 128; ++i) held[i] = 0;
+        held_count = 0;
+        chord_len = 0;
+        poly_chord_active = false;
+        pitch_bend_semi = 0.0f;
+    }
+
+    void clear_poly_chord() noexcept {
+        poly_chord_active = false;
+        chord_len = 0;
+    }
+
+    // Returns true if F0 single-note pitch should also update to `key`
+    bool note_on(int key) noexcept {
+        if (key < 12 || key > 108) return false;
+        const bool starting_new_cluster = (held_count == 0);
+        if (!held[key]) {
+            held[key] = 1;
+            ++held_count;
+        }
+        if (starting_new_cluster) {
+            chord_notes[0] = key;
+            chord_len = 1;
+            poly_chord_active = false;
+            return true;
+        }
+        // Rebuild up to 4 voices from currently held keys (supports legato voice-leading cleanly)
+        int n = 0;
+        for (int k = 12; k <= 108 && n < 4; ++k) {
+            if (held[k]) chord_notes[n++] = k;
+        }
+        chord_len = n;
+        poly_chord_active = (chord_len >= 2);
+        return (chord_len > 0 && chord_notes[0] == key);
+    }
+
+    void note_off(int key) noexcept {
+        if (key >= 0 && key < 128 && held[key]) {
+            held[key] = 0;
+            held_count = std::max(0, held_count - 1);
+        }
+    }
+
+    // Fill 4 target modal frequencies (Hz) for L & R taps
+    void compute_modal_freqs(float pitch_norm, int32_t voicing_idx,
+                             float out_freq_l[4], float out_freq_r[4]) const noexcept {
+        const float bend_ratio = std::exp2(pitch_bend_semi / 12.0f);
+        if (poly_chord_active && chord_len >= 2) {
+            int n[4]{};
+            if (chord_len == 2) {
+                n[0] = chord_notes[0];
+                n[1] = chord_notes[1];
+                n[2] = std::min(108, chord_notes[0] + 12);
+                n[3] = std::min(108, chord_notes[1] + 12);
+            } else if (chord_len == 3) {
+                n[0] = chord_notes[0];
+                n[1] = chord_notes[1];
+                n[2] = chord_notes[2];
+                n[3] = std::min(108, chord_notes[0] + 12);
+            } else {
+                n[0] = chord_notes[0];
+                n[1] = chord_notes[1];
+                n[2] = chord_notes[2];
+                n[3] = chord_notes[3];
+            }
+            static constexpr float kDetuneR[4] = {1.0026f, 1.0022f, 0.9978f, 1.0030f};
+            for (int t = 0; t < 4; ++t) {
+                const float hz = midi_to_hz(static_cast<float>(n[t])) * bend_ratio;
+                out_freq_l[t] = hz;
+                out_freq_r[t] = hz * kDetuneR[t];
+            }
+        } else {
+            const auto &vt = kVoicings[std::clamp(voicing_idx, 0, 3)];
+            const float root_hz = pitch_norm_to_hz(pitch_norm) * bend_ratio;
+            for (int t = 0; t < 4; ++t) {
+                out_freq_l[t] = root_hz * vt.ratio_l[t];
+                out_freq_r[t] = root_hz * vt.ratio_r[t];
+            }
+        }
+    }
+};
+
+struct ResonanzTelemetry {
     std::atomic<float> pillar_env[4]{0.0f, 0.0f, 0.0f, 0.0f};
+    std::atomic<float> active_freq[4]{138.6f, 207.7f, 277.4f, 311.3f};
+    std::atomic<bool> poly_midi_active{false};
+    std::atomic<int> chord_notes[4]{48, 55, 60, 62};
+    std::atomic<int> chord_len{0};
     std::atomic<float> grain_env{0.0f};
     std::atomic<float> grain_phase0{0.0f};
     std::atomic<float> grain_phase1{0.5f};
@@ -107,17 +210,17 @@ struct BetonTelemetry {
 };
 
 // ============================================================================
-// AethelBetonDsp — 4-Tap Modal Concrete Resonator + Reverse -1 Oct Grain Smear
-// Zero allocations, RT-safe, denormal-safe, deterministic PRNG.
+// AethelResonanzDsp — 4-Tap Modal Comb Resonator + Reverse -1 Oct Grain Cloud
+// Supports both Voicing Ratio Banks AND 4-Voice Polyphonic MIDI Chords!
 // ============================================================================
-class AethelBetonDsp {
+class AethelResonanzDsp {
 public:
-    static constexpr uint32_t kCombSize  = 8192;  // Up to ~170 ms @ 48 kHz (safe up to 192 kHz!)
+    static constexpr uint32_t kCombSize  = 8192;
     static constexpr uint32_t kCombMask  = kCombSize - 1u;
-    static constexpr uint32_t kGrainSize = 131072; // ~2.73 s @ 48 kHz (safe up to 96 kHz!)
+    static constexpr uint32_t kGrainSize = 131072;
     static constexpr uint32_t kGrainMask = kGrainSize - 1u;
 
-    AethelBetonDsp() {
+    AethelResonanzDsp() {
         m_comb_l.fill({});
         m_comb_r.fill({});
         m_gbuf_l.fill(0.0f);
@@ -128,6 +231,7 @@ public:
     void set_sample_rate(double sr) noexcept {
         m_sr = (sr >= 8000.0 && sr <= 192000.0 && std::isfinite(sr)) ? static_cast<float>(sr) : 48000.0f;
         m_env_decay = std::exp(-1.0f / std::max(1.0f, 0.045f * m_sr));
+        m_freq_glide = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.018f * m_sr));
     }
 
     void reset() noexcept {
@@ -137,6 +241,8 @@ public:
             m_lp_l[t] = 0.0f;
             m_lp_r[t] = 0.0f;
             m_pillar_peak[t] = 0.0f;
+            m_sm_freq_l[t] = 138.6f * kVoicings[0].ratio_l[t];
+            m_sm_freq_r[t] = 138.6f * kVoicings[0].ratio_r[t];
         }
         m_gbuf_l.fill(0.0f);
         m_gbuf_r.fill(0.0f);
@@ -148,21 +254,37 @@ public:
         m_grains[0] = {0.0f, 0.0f, 0.0f, 1.0f};
         m_grains[1] = {0.0f, 0.0f, 0.5f, -0.5f};
         m_grain_peak = 0.0f;
+        m_need_freq_snap = true;
     }
 
+    // Convenience overload using Voicing ratios (used by LV2 & tests)
     inline void process_sample(float in_l, float in_r,
                                float pitch_norm, float res_norm, float damp_norm,
                                float smear_norm, float drive_norm, float mix_norm,
                                int32_t voicing_idx,
                                float &out_l, float &out_r) noexcept {
+        const auto &vt = kVoicings[std::clamp(voicing_idx, 0, 3)];
+        const float root_hz = pitch_norm_to_hz(pitch_norm);
+        float fl[4], fr[4];
+        for (int t = 0; t < 4; ++t) {
+            fl[t] = root_hz * vt.ratio_l[t];
+            fr[t] = root_hz * vt.ratio_r[t];
+        }
+        process_sample_freqs(in_l, in_r, fl, fr, vt.gain,
+                             res_norm, damp_norm, smear_norm, drive_norm, mix_norm,
+                             out_l, out_r);
+    }
+
+    // Full arbitrary 4-frequency modal core (drives both Voicing ratios & Polyphonic MIDI Chords!)
+    inline void process_sample_freqs(float in_l, float in_r,
+                                     const float target_freq_l[4], const float target_freq_r[4],
+                                     const float tap_gain[4],
+                                     float res_norm, float damp_norm,
+                                     float smear_norm, float drive_norm, float mix_norm,
+                                     float &out_l, float &out_r) noexcept {
         if (!std::isfinite(in_l)) in_l = 0.0f;
         if (!std::isfinite(in_r)) in_r = 0.0f;
 
-        const int v_idx = std::clamp(voicing_idx, 0, 3);
-        const auto &vt = kVoicings[v_idx];
-
-        const float root_hz = pitch_norm_to_hz(pitch_norm);
-        // Wide musical comb feedback range: 0.22 (tight room) -> 0.965 (singing monolith, strictly < 1.0)
         const float rn = std::clamp(res_norm, 0.0f, 1.0f);
         const float fb = 0.22f + std::pow(rn, 0.78f) * 0.745f;
         const float dn = std::clamp(damp_norm, 0.0f, 1.0f);
@@ -173,12 +295,25 @@ public:
         const float wet = std::clamp(mix_norm, 0.0f, 1.0f);
         const float dry = 1.0f - wet * 0.72f;
 
-        // Stage 1: 4-Tap Tuned Modal Concrete Comb-Resonator Bank
+        if (m_need_freq_snap) {
+            for (int t = 0; t < 4; ++t) {
+                m_sm_freq_l[t] = std::clamp(target_freq_l[t], 24.0f, m_sr * 0.24f);
+                m_sm_freq_r[t] = std::clamp(target_freq_r[t], 24.0f, m_sr * 0.24f);
+            }
+            m_need_freq_snap = false;
+        }
+
+        // Stage 1: 4-Tap Tuned Modal Comb-Resonator Bank
         float comb_sum_l = 0.0f;
         float comb_sum_r = 0.0f;
         for (int t = 0; t < 4; ++t) {
-            const float dl = m_sr / (root_hz * vt.ratio_l[t]);
-            const float dr = m_sr / (root_hz * vt.ratio_r[t]);
+            const float tfl = std::clamp(target_freq_l[t], 24.0f, m_sr * 0.24f);
+            const float tfr = std::clamp(target_freq_r[t], 24.0f, m_sr * 0.24f);
+            m_sm_freq_l[t] += m_freq_glide * (tfl - m_sm_freq_l[t]);
+            m_sm_freq_r[t] += m_freq_glide * (tfr - m_sm_freq_r[t]);
+
+            const float dl = m_sr / m_sm_freq_l[t];
+            const float dr = m_sr / m_sm_freq_r[t];
             const float rl = read_comb_lin(m_comb_l[t].data(), m_cwr, dl);
             const float rr = read_comb_lin(m_comb_r[t].data(), m_cwr, dr);
 
@@ -193,7 +328,7 @@ public:
             const float tap_mag = 0.5f * (std::abs(rl) + std::abs(rr));
             m_pillar_peak[t] = std::max(tap_mag, m_pillar_peak[t] * m_env_decay);
 
-            const float gt = vt.gain[t];
+            const float gt = tap_gain[t];
             comb_sum_l += ((t & 1) ? (rl * 0.72f + rr * 0.28f) : (rl * 0.90f + rr * 0.10f)) * gt;
             comb_sum_r += ((t & 1) ? (rr * 0.72f + rl * 0.28f) : (rr * 0.90f + rl * 0.10f)) * gt;
         }
@@ -243,7 +378,6 @@ public:
         sculpt_l = (std::tanh((sculpt_l + 0.035f * drv_n) * drive) - std::tanh(0.035f * drv_n * drive)) * norm_d;
         sculpt_r = (std::tanh((sculpt_r - 0.035f * drv_n) * drive) + std::tanh(0.035f * drv_n * drive)) * norm_d;
 
-        // 1-pole DC blocker (~16 Hz @ 48 kHz)
         const float dcl = sculpt_l - m_dc_xl + 0.9975f * m_dc_yl;
         m_dc_xl = sculpt_l;
         m_dc_yl = flush_denorm(dcl);
@@ -261,10 +395,15 @@ public:
         out_r = s_r;
     }
 
-    void publish_telemetry(BetonTelemetry &tel, float blk_in_pk, float blk_out_pk) const noexcept {
+    void publish_telemetry(ResonanzTelemetry &tel, const MidiChordTracker &midi,
+                           float blk_in_pk, float blk_out_pk) const noexcept {
         for (int t = 0; t < 4; ++t) {
             tel.pillar_env[t].store(m_pillar_peak[t], std::memory_order_relaxed);
+            tel.active_freq[t].store(m_sm_freq_l[t], std::memory_order_relaxed);
+            tel.chord_notes[t].store(midi.chord_notes[t], std::memory_order_relaxed);
         }
+        tel.poly_midi_active.store(midi.poly_chord_active, std::memory_order_relaxed);
+        tel.chord_len.store(midi.chord_len, std::memory_order_relaxed);
         tel.grain_env.store(m_grain_peak, std::memory_order_relaxed);
         tel.grain_phase0.store(m_grains[0].phase, std::memory_order_relaxed);
         tel.grain_phase1.store(m_grains[1].phase, std::memory_order_relaxed);
@@ -330,11 +469,15 @@ private:
 
     float m_sr{48000.0f};
     float m_env_decay{0.9995f};
+    float m_freq_glide{0.00116f};
+    bool m_need_freq_snap{true};
 
     std::array<std::array<float, kCombSize>, 4> m_comb_l;
     std::array<std::array<float, kCombSize>, 4> m_comb_r;
     float m_lp_l[4]{0.0f, 0.0f, 0.0f, 0.0f};
     float m_lp_r[4]{0.0f, 0.0f, 0.0f, 0.0f};
+    float m_sm_freq_l[4]{138.6f, 207.7f, 277.4f, 311.3f};
+    float m_sm_freq_r[4]{138.9f, 208.2f, 276.8f, 312.2f};
     float m_pillar_peak[4]{0.0f, 0.0f, 0.0f, 0.0f};
     uint32_t m_cwr{0};
 
@@ -350,4 +493,4 @@ private:
     float m_dc_xr{0.0f}, m_dc_yr{0.0f};
 };
 
-} // namespace aethel_beton
+} // namespace aethel_resonanz
