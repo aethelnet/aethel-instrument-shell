@@ -49,3 +49,4 @@ endif()
 
 add_subdirectory(plugins/aethel_liquid_ode)
 add_subdirectory(plugins/aethel_resonanz)
+add_subdirectory(plugins/aethel_zerfall)

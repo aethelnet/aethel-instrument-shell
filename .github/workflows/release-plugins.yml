@@ -1,4 +1,4 @@
-name: Cross-Platform DAW Plugin Suite Release (Aethel Liquid ODE + Aethel RESONANZ)
+name: Cross-Platform DAW Plugin Suite Release (P01 Liquid ODE + P02 RESONANZ + P03 ZERFALL)
 
 on:
   push:
@@ -29,11 +29,12 @@ jobs:
           git clone --depth 1 https://github.com/free-audio/clap-wrapper.git third_party/clap-wrapper
           git clone --depth 1 --branch v3.8.0_build_66 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git third_party/vst3sdk
 
-      - name: Run DSP & Parameter Matrix Verification (Shell + ODE + RESONANZ)
+      - name: Run DSP & Parameter Matrix Verification (Shell + ODE + RESONANZ + ZERFALL)
         run: |
           g++ -O2 -std=c++20 -Iinclude -I. tests/test_dsp_shell.cpp -o test_dsp_shell && ./test_dsp_shell
           g++ -O2 -std=c++20 -Iinclude -I. tests/test_liquid_ode_plugin.cpp -o test_liquid_ode_plugin && ./test_liquid_ode_plugin
           g++ -O2 -std=c++20 -Iinclude -I. tests/test_resonanz_plugin.cpp -o test_resonanz_plugin && ./test_resonanz_plugin
+          g++ -O2 -std=c++20 -Iinclude -I. tests/test_zerfall_plugin.cpp -o test_zerfall_plugin && ./test_zerfall_plugin
 
       - name: Configure & Build Linux Plugins
         run: |
@@ -42,12 +43,12 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-linux-plugins \
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 --parallel
 
       - name: Package Linux Release ZIPs
         run: |
           ASSETS="build-linux-plugins/plugins/assets"
-          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2"; do
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2"; do
             IFS="|" read -r slug prod lv2 <<< "$pair"
             STAGE="dist/${slug}-Linux-x64"
             mkdir -p "$STAGE/VST3" "$STAGE/CLAP" "$STAGE/LV2"
@@ -98,13 +99,14 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON `
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-win-plugins --config Release `
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 --parallel
 
       - name: Package Windows Release ZIPs
         run: |
           $pairs = @(
             @{ slug = "Aethel-Liquid-ODE"; prod = "Aethel Liquid ODE"; lv2 = "aethel_liquid_ode.lv2" },
-            @{ slug = "Aethel-RESONANZ";   prod = "Aethel RESONANZ";   lv2 = "aethel_resonanz.lv2" }
+            @{ slug = "Aethel-RESONANZ";   prod = "Aethel RESONANZ";   lv2 = "aethel_resonanz.lv2" },
+            @{ slug = "Aethel-ZERFALL";    prod = "Aethel ZERFALL";    lv2 = "aethel_zerfall.lv2" }
           )
           foreach ($p in $pairs) {
             $stage = "dist\$($p.slug)-Windows-x64"
@@ -147,11 +149,12 @@ jobs:
           git clone --depth 1 --branch v3.8.0_build_66 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git third_party/vst3sdk
           git clone --depth 1 --branch AudioUnitSDK-1.1.0 https://github.com/apple/AudioUnitSDK.git third_party/AudioUnitSDK
 
-      - name: Run DSP & Parameter Matrix Verification (Shell + ODE + RESONANZ)
+      - name: Run DSP & Parameter Matrix Verification (Shell + ODE + RESONANZ + ZERFALL)
         run: |
           clang++ -O2 -std=c++20 -Iinclude -I. tests/test_dsp_shell.cpp -o test_dsp_shell && ./test_dsp_shell
           clang++ -O2 -std=c++20 -Iinclude -I. tests/test_liquid_ode_plugin.cpp -o test_liquid_ode_plugin && ./test_liquid_ode_plugin
           clang++ -O2 -std=c++20 -Iinclude -I. tests/test_resonanz_plugin.cpp -o test_resonanz_plugin && ./test_resonanz_plugin
+          clang++ -O2 -std=c++20 -Iinclude -I. tests/test_zerfall_plugin.cpp -o test_zerfall_plugin && ./test_zerfall_plugin
 
       - name: Configure & Build macOS Universal Plugins (AUv2 + VST3 + CLAP + LV2)
         run: |
@@ -162,13 +165,13 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-mac-plugins \
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 --parallel
 
       - name: Ad-Hoc Sign & Package macOS Universal Release ZIPs
         run: |
           ASSETS="build-mac-plugins/plugins/assets"
           ls -la "$ASSETS"
-          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2"; do
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2"; do
             IFS="|" read -r slug prod lv2 <<< "$pair"
             for ext in component vst3 clap; do
               if [ -e "$ASSETS/${prod}.${ext}" ]; then
@@ -225,9 +228,10 @@ jobs:
           cp artifacts/*/*.zip release-files/
           (cd release-files && zip -r Aethel-Liquid-ODE-All-Platforms.zip Aethel-Liquid-ODE-*.zip)
           (cd release-files && zip -r Aethel-RESONANZ-All-Platforms.zip Aethel-RESONANZ-*.zip)
+          (cd release-files && zip -r Aethel-ZERFALL-All-Platforms.zip Aethel-ZERFALL-*.zip)
           (cd release-files && zip -r Aethel-Lab-Duo-P01-P02-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip)
           gh release create "$TAG" release-files/*.zip \
             --repo "${{ github.repository }}" \
             --title "Aethel Audio Plugin Suite $TAG (AUv2 / VST3 / CLAP / LV2)" \
-            --notes "P01 Aethel Liquid ODE + P02 Aethel RESONANZ (Free Lab Launch Duo) with shared Anti-Skeuomorphic CAD UI & DSP Shell — Linux x64, Windows x64, macOS Universal." \
+            --notes "P01 Aethel Liquid ODE + P02 Aethel RESONANZ + P03 Aethel ZERFALL with shared Anti-Skeuomorphic CAD UI & DSP Shell — Linux x64, Windows x64, macOS Universal." \
             --latest || gh release upload "$TAG" release-files/*.zip --repo "${{ github.repository }}" --clobber

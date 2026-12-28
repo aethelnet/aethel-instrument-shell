@@ -15,6 +15,7 @@ Every plugin built on `Aethel Instrument Shell` (`plugins/aethel_cad_ui/`) autom
 ## Catalog
 - **`P01` · Aethel Liquid ODE** — Continuous-Time Tustin ODE Multimode Filter & Buchla 292 CdS Vactrol Low-Pass Gate (`plugins/aethel_liquid_ode/`)
 - **`P02` · Aethel RESONANZ** — 4-Tap Modal Comb Resonator, 4-Voice Polyphonic MIDI Chords & Reverse Sub-Octave Grain Cloud (`plugins/aethel_resonanz/`)
+- **`P03` · Aethel ZERFALL** — Berlin Degradation Console: Cassette Tape, SP-1200 12-Bit DAC, Buchla Wavefolder & ZDF Output Filter (`plugins/aethel_zerfall/`)
 
 ## Building & Releasing
 ```bash
@@ -22,6 +23,7 @@ Every plugin built on `Aethel Instrument Shell` (`plugins/aethel_cad_ui/`) autom
 g++ -O2 -std=c++20 -Iinclude -I. tests/test_dsp_shell.cpp -o test_dsp_shell && ./test_dsp_shell
 g++ -O2 -std=c++20 -Iinclude -I. tests/test_liquid_ode_plugin.cpp -o test_liquid_ode_plugin && ./test_liquid_ode_plugin
 g++ -O2 -std=c++20 -Iinclude -I. tests/test_resonanz_plugin.cpp -o test_resonanz_plugin && ./test_resonanz_plugin
+g++ -O2 -std=c++20 -Iinclude -I. tests/test_zerfall_plugin.cpp -o test_zerfall_plugin && ./test_zerfall_plugin
 
 # Trigger automated Linux + Windows + macOS Universal (AUv2/VST3/CLAP/LV2) GitHub Release
 git tag plugin-v1.0.0 && git push origin plugin-v1.0.0
