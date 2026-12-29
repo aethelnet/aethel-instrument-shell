@@ -235,7 +235,7 @@ jobs:
         with:
           path: artifacts
 
-      - name: Assemble Public Free Release (P01+P02+P04) & Private Flagship Store Bundle (P03+P05+P06+S01)
+      - name: Assemble Public Free Release (P01+P02+P04+S01) & Private Flagship Store Bundle (P03+P05+P06)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -244,22 +244,22 @@ jobs:
           cp artifacts/*/Aethel-Liquid-ODE-*.zip public-release/
           cp artifacts/*/Aethel-RESONANZ-*.zip public-release/
           cp artifacts/*/Aethel-METER-*.zip public-release/
+          cp artifacts/*/Aethel-KARPLUS-*.zip public-release/
           cp artifacts/*/Aethel-ZERFALL-*.zip paid-store/
           cp artifacts/*/Aethel-PREP-*.zip paid-store/
           cp artifacts/*/Aethel-ODE-COMP-*.zip paid-store/
-          cp artifacts/*/Aethel-KARPLUS-*.zip paid-store/
           (cd public-release && zip -r Aethel-Liquid-ODE-All-Platforms.zip Aethel-Liquid-ODE-*.zip)
           (cd public-release && zip -r Aethel-RESONANZ-All-Platforms.zip Aethel-RESONANZ-*.zip)
           (cd public-release && zip -r Aethel-METER-All-Platforms.zip Aethel-METER-*.zip)
-          (cd public-release && zip -r Aethel-Lab-Free-Suite-P01-P02-P04-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip Aethel-METER-*.zip)
+          (cd public-release && zip -r Aethel-KARPLUS-All-Platforms.zip Aethel-KARPLUS-*.zip)
+          (cd public-release && zip -r Aethel-Lab-Free-Suite-v1.2-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip Aethel-METER-*.zip Aethel-KARPLUS-*.zip)
           (cd paid-store && zip -r Aethel-ZERFALL-All-Platforms.zip Aethel-ZERFALL-*.zip)
           (cd paid-store && zip -r Aethel-PREP-All-Platforms.zip Aethel-PREP-*.zip)
           (cd paid-store && zip -r Aethel-ODE-COMP-All-Platforms.zip Aethel-ODE-COMP-*.zip)
-          (cd paid-store && zip -r Aethel-KARPLUS-All-Platforms.zip Aethel-KARPLUS-*.zip)
           gh release create "$TAG" public-release/*.zip \
             --repo "${{ github.repository }}" \
-            --title "Aethel Lab Free Suite $TAG — P01 Liquid ODE + P02 RESONANZ + P04 METER (AUv2 / VST3 / CLAP / LV2)" \
-            --notes "Free & DRM-free release ($TAG): P01 Aethel Liquid ODE, P02 Aethel RESONANZ & P04 Aethel METER with Baukasten v2 Preset Browser + User Presets, Fluid Responsive Anti-Skeuomorphic CAD UI, 2x Subpixel HiDPI/SSAA, Dark Lab & Braun Atelier Light themes — Linux x64, Windows x64, macOS Universal." \
+            --title "Aethel Lab Free Suite $TAG — P01 Liquid ODE + P02 RESONANZ + P04 METER + S01 KARPLUS (AUv2 / VST3 / CLAP / LV2)" \
+            --notes "Free & DRM-free release ($TAG): 4 precision Berlin DSP instruments — P01 Aethel Liquid ODE, P02 Aethel RESONANZ, P04 Aethel METER (ITU-R BS.1770-4 LUFS + 4x True Peak + FFT + M/S Vectorscope), and S01 Aethel KARPLUS (8-Voice Physical-Modeling Waveguide Synth: Plucked, Mallet, Metallic, Helmholtz Bowed). Features Baukasten v2 User Preset Browser, Fluid Responsive Anti-Skeuomorphic CAD UI, 2x Subpixel HiDPI/SSAA, Dark Lab & Braun Atelier Light themes — Linux x64, Windows x64, macOS Universal." \
             --latest || gh release upload "$TAG" public-release/*.zip --repo "${{ github.repository }}" --clobber
 
       - name: Upload Paid Flagship Store Packages (Workflow Artifact Only — Not Public Release)
