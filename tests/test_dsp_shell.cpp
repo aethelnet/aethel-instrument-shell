@@ -78,7 +78,34 @@ int main() {
             std::fprintf(stderr, "FAIL 2x OS passband gain_db=%.4f\n", gain_db);
             return 1;
         }
-        std::printf("[PASS] Aethel DSP Shell verified (M/S exact, Delta exact, Bypass smooth, 2x Polyphase IIR %.4f dB).\n", gain_db);
+
+        // 5. Lookahead-Aligned M/S + Delta exactness (32-sample lookahead core -> untouched Side bit-exact!)
+        shell.reset();
+        shell.set_dry_delay(32);
+        float core_ring[64]{};
+        uint32_t core_wr = 0;
+        float max_ms_err = 0.0f;
+        for (int i = 0; i < 1024; ++i) {
+            const float mid = 0.5f * std::sin(0.05f * i);
+            const float side = 0.3f * std::cos(0.11f * i);
+            const float il = mid + side, ir = mid - side;
+            const float exp_side = (i >= 32) ? (0.3f * std::cos(0.11f * (i - 32))) : 0.0f;
+            float ol = 0.0f, or_ = 0.0f;
+            shell.process_frame(il, ir, RoutingMode::Mid, false, false,
+                                [&](float xl, float, float &yl, float &yr) {
+                                    core_ring[core_wr & 63u] = std::tanh(xl * 2.0f);
+                                    const float d = core_ring[(core_wr + 64u - 32u) & 63u];
+                                    ++core_wr;
+                                    yl = d; yr = d;
+                                }, ol, or_);
+            if (i >= 64) {
+                const float out_side = 0.5f * (ol - or_);
+                max_ms_err = std::max(max_ms_err, std::abs(out_side - exp_side));
+            }
+        }
+        assert(max_ms_err < 1e-6f);
+
+        std::printf("[PASS] Aethel DSP Shell verified (M/S exact incl. LA=32, Delta exact, Bypass smooth, 2x Polyphase IIR %.4f dB).\n", gain_db);
     }
     return 0;
 }

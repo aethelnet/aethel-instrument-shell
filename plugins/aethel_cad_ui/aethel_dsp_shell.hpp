@@ -134,46 +134,8 @@ public:
         if (!std::isfinite(in_l)) in_l = 0.0f;
         if (!std::isfinite(in_r)) in_r = 0.0f;
 
-        // 1. Run core DSP (either at 1x or 2x polyphase oversampled rate)
-        auto run_routed = [&](float xl, float xr, float &yl, float &yr) noexcept {
-            if (routing == RoutingMode::Stereo) {
-                core_fn(xl, xr, yl, yr);
-            } else if (routing == RoutingMode::Mid) {
-                const float mid = 0.5f * (xl + xr);
-                const float side = 0.5f * (xl - xr);
-                float pm_l = 0.0f, pm_r = 0.0f;
-                core_fn(mid, mid, pm_l, pm_r);
-                const float pm = 0.5f * (pm_l + pm_r);
-                yl = pm + side;
-                yr = pm - side;
-            } else { // RoutingMode::Side
-                const float mid = 0.5f * (xl + xr);
-                const float side = 0.5f * (xl - xr);
-                float ps_l = 0.0f, ps_r = 0.0f;
-                core_fn(side, side, ps_l, ps_r);
-                const float ps = 0.5f * (ps_l + ps_r);
-                yl = mid + ps;
-                yr = mid - ps;
-            }
-        };
-
-        float wet_l = 0.0f, wet_r = 0.0f;
-        if (m_active_2x) {
-            float ul0 = 0.0f, ul1 = 0.0f, ur0 = 0.0f, ur1 = 0.0f;
-            m_hb_l.upsample(in_l, ul0, ul1);
-            m_hb_r.upsample(in_r, ur0, ur1);
-
-            float yl0 = 0.0f, yr0 = 0.0f, yl1 = 0.0f, yr1 = 0.0f;
-            run_routed(ul0, ur0, yl0, yr0);
-            run_routed(ul1, ur1, yl1, yr1);
-
-            wet_l = m_hb_l.downsample(yl0, yl1);
-            wet_r = m_hb_r.downsample(yr0, yr1);
-        } else {
-            run_routed(in_l, in_r, wet_l, wet_r);
-        }
-
-        // 2. Click-free Bypass & Surgical Delta Listen (Delta = Wet - Dry_aligned)
+        // 1. Align dry stereo reference by exact m_dry_delay (in base-rate samples)
+        //    Used for phase-exact DELTA, click-free BYP, AND bit-exact M/S untouched channel alignment!
         float dry_l = in_l;
         float dry_r = in_r;
         if (m_dry_delay > 0u) {
@@ -185,6 +147,52 @@ public:
             m_dry_wr = (m_dry_wr + 1u) & (kMaxDryDelay - 1u);
         }
 
+        // 2. Run core DSP (at 1x or 2x polyphase oversampled rate) with phase-exact M/S matrix!
+        //    In Mid or Side mode, ONLY the processed component goes through core_fn (and 2x oversampler),
+        //    while the untouched component comes straight from the lookahead-aligned dry reference ->
+        //    100% bit-exact untouched channel with ZERO lookahead phase offset!
+        float wet_l = 0.0f, wet_r = 0.0f;
+        if (routing == RoutingMode::Stereo) {
+            if (m_active_2x) {
+                float ul0 = 0.0f, ul1 = 0.0f, ur0 = 0.0f, ur1 = 0.0f;
+                m_hb_l.upsample(in_l, ul0, ul1);
+                m_hb_r.upsample(in_r, ur0, ur1);
+                float yl0 = 0.0f, yr0 = 0.0f, yl1 = 0.0f, yr1 = 0.0f;
+                core_fn(ul0, ur0, yl0, yr0);
+                core_fn(ul1, ur1, yl1, yr1);
+                wet_l = m_hb_l.downsample(yl0, yl1);
+                wet_r = m_hb_r.downsample(yr0, yr1);
+            } else {
+                core_fn(in_l, in_r, wet_l, wet_r);
+            }
+        } else {
+            const bool is_mid = (routing == RoutingMode::Mid);
+            const float x_proc = is_mid ? (0.5f * (in_l + in_r)) : (0.5f * (in_l - in_r));
+            float y_proc = 0.0f;
+            if (m_active_2x) {
+                float u0 = 0.0f, u1 = 0.0f;
+                m_hb_l.upsample(x_proc, u0, u1);
+                float pl0 = 0.0f, pr0 = 0.0f, pl1 = 0.0f, pr1 = 0.0f;
+                core_fn(u0, u0, pl0, pr0);
+                core_fn(u1, u1, pl1, pr1);
+                y_proc = m_hb_l.downsample(0.5f * (pl0 + pr0), 0.5f * (pl1 + pr1));
+            } else {
+                float pl = 0.0f, pr = 0.0f;
+                core_fn(x_proc, x_proc, pl, pr);
+                y_proc = 0.5f * (pl + pr);
+            }
+            if (is_mid) {
+                const float dry_side = 0.5f * (dry_l - dry_r);
+                wet_l = y_proc + dry_side;
+                wet_r = y_proc - dry_side;
+            } else {
+                const float dry_mid = 0.5f * (dry_l + dry_r);
+                wet_l = dry_mid + y_proc;
+                wet_r = dry_mid - y_proc;
+            }
+        }
+
+        // 3. Click-free Bypass & Surgical Delta Listen (Delta = Wet - Dry_aligned)
         const float target_byp = bypass ? 1.0f : 0.0f;
         m_byp_mix += m_byp_coeff * (target_byp - m_byp_mix);
 
