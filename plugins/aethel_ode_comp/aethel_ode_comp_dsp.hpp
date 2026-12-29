@@ -363,21 +363,22 @@ public:
             raw_gr_db[h] = std::clamp(gr_tgt, 0.0f, 24.0f);
         }
 
-        // 3. Inter-Head Dynamic Coupling (Cross-Head Attention Flux)
+        // 3. Inter-Head Dynamic Coupling (Unconditionally Stable Feedforward Cross-Head Flux!)
+        //    Couples from uncoupled raw_gr_db -> spectral radius == 0 -> ZERO positive-feedback latching!
         //    Gentle mastering glue at 25-40%, unmistakable cohesive analog bus breathing at 75-100%!
         const float coup = std::clamp(coupling, 0.0f, 1.0f);
-        const float coup_curve = coup * (0.52f + 0.78f * coup); // 0.32 -> 0.25x glue, 1.00 -> 1.30x bold pump!
+        const float coup_gain = coup * (0.45f + 0.55f * coup); // 0.32 -> 0.20x glue, 1.00 -> 1.00x bold bus glue
         float target_gr_db[kNumBands]{};
         for (uint32_t h = 0; h < kNumBands; ++h) {
             float cross = 0.0f;
             if (coup > 0.001f) {
-                if (h > 0) cross += m_gr_db[h - 1] * 0.60f; // Low band grounds upper neighbor
-                if (h + 1 < kNumBands) cross += m_gr_db[h + 1] * 0.38f;
+                if (h > 0) cross += raw_gr_db[h - 1] * 0.55f; // Low band grounds upper neighbor
+                if (h + 1 < kNumBands) cross += raw_gr_db[h + 1] * 0.30f;
                 // Sub shockwave global anchor (when Sub hits, upper bands breathe coherently!)
-                if (h >= 2) cross += m_gr_db[0] * 0.26f;
+                if (h >= 2) cross += raw_gr_db[0] * 0.28f;
             }
-            const float added = coup_curve * cross;
-            m_flux[h] = std::clamp(added / 7.5f, 0.0f, 1.0f);
+            const float added = coup_gain * cross;
+            m_flux[h] = std::clamp(added / 6.0f, 0.0f, 1.0f);
             target_gr_db[h] = std::clamp(raw_gr_db[h] + added, 0.0f, 24.0f);
         }
 
