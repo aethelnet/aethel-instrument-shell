@@ -374,16 +374,8 @@ static std::unique_ptr<AethelCadUi> create_prep_ui(AethelPrepPlug *plug) {
     spec.mode_bar.count = 4;
     for (int i = 0; i < 4; ++i) spec.mode_bar.labels[i] = kProfileLabels[i];
 
-    // 2D XY Reticle sweeps Mud Repair (X) x Harshness Tame (Y) right over the live FFT!
-    spec.xy_pad.enabled = true;
-    spec.xy_pad.param_x = pid_MUD;
-    spec.xy_pad.param_y = pid_HARSH;
-    spec.xy_pad.x_min = 0.0; spec.xy_pad.x_max = 1.0; spec.xy_pad.x_def = kParamRanges[pid_MUD].def_v;
-    spec.xy_pad.y_min = 0.0; spec.xy_pad.y_max = 1.0; spec.xy_pad.y_def = kParamRanges[pid_HARSH].def_v;
-    spec.xy_pad.x_label = "MUD";
-    spec.xy_pad.y_label = "HRS";
-    spec.xy_pad.plot_bottom_inset = 38.0f;
-    spec.xy_pad.plot_width_ratio = 0.58f;
+    // Opinionated console: strictly driven by the 4 Track Profiles + 6 calibrated sliders (no fiddly XY/node dragging!)
+    spec.xy_pad.enabled = false;
 
     spec.presets = {
         {"DRUM BUS PUNCH", { 34.0, 0.28, 0.22,  0.15, 0.34, 0.32, 0.0}},
@@ -456,38 +448,55 @@ static std::unique_ptr<AethelCadUi> create_prep_ui(AethelPrepPlug *plug) {
         const Rect r_fft{s.x + 28.0f, vy, w_fft, vh};
         const Rect r_gr {r_fft.right() + gap, vy, w_gr, vh};
 
-        // 1. Live 1024-pt Tilted FFT Spectrum Background
+        // 1. Live 1024-pt Tilted FFT Spectrum Background (pure analytical readout — non-interactive)
         plug->fft_widget.update_and_draw(c, r_fft, p, static_cast<float>(plug->sample_rate), true, true, 3.0f, 0.45f);
 
-        // 0 dB EQ reference line in middle of FFT plot
-        const float eq_y0 = InteractiveNodePlot::db_to_y(r_fft, 0.0f, 15.0f);
+        // Clean top telemetry header strip inside FFT frame (matches GR Trace header bar)
+        const float fh_h = 15.0f;
+        const float f_top = r_fft.y + fh_h;
+        c.fill_rect(r_fft.x + 1.0f, r_fft.y + 1.0f, r_fft.w - 2.0f, fh_h - 1.0f, p.bg.with_alpha(225));
+        c.draw_hline(r_fft.x + 1.0f, r_fft.right() - 1.0f, f_top - 1.0f, p.border);
+        c.draw_text(r_fft.x + 6.0f, r_fft.y + 4.5f, "TRANSFER RESPONSE", 5.2f, p.text_dim, CadCanvas::Align::Left, 0.9f);
+        char eq_summary[72]{};
+        std::snprintf(eq_summary, sizeof(eq_summary), "HPF:%.0F  MUD:%.1F  HRS:%.1F  TILT:%+.0F%%",
+                      sub_hz, disp_mud_db, disp_hrs_db, tilt * 100.0f);
+        c.draw_text(r_fft.right() - 6.0f, r_fft.y + 4.5f, eq_summary, 5.1f, p.text_sec, CadCanvas::Align::Right, 0.95f);
+
+        // 0 dB EQ reference line inside plot body
+        const Rect eq_body{r_fft.x, f_top, r_fft.w, std::max(24.0f, r_fft.bottom() - f_top)};
+        const float eq_y0 = InteractiveNodePlot::db_to_y(eq_body, 0.0f, 15.0f);
         c.draw_hline(r_fft.x + 1.0f, r_fft.right() - 1.0f, eq_y0, p.border_hi.with_alpha(150));
 
-        // Real-Time Analytical Dynamic Repair EQ Transfer Curve
+        // Subtle calibrated reference hairlines (pure measurement guides — zero draggable handle squares!)
+        auto draw_ref_marker = [&](float hz, const char *tag, bool active, bool accent_col) {
+            if (!active) return;
+            const float mx = InteractiveNodePlot::hz_to_x(eq_body, hz);
+            const Color mc = accent_col ? p.accent.with_alpha(120) : p.border_hi.with_alpha(130);
+            c.draw_dashed_vline(mx, f_top + 1.0f, r_fft.bottom() - 1.0f, 2.0f, 3.0f, mc);
+            c.draw_text(mx + 3.0f, r_fft.bottom() - 10.0f, tag, 4.9f, accent_col ? p.accent : p.text_dim, CadCanvas::Align::Left, 0.9f);
+        };
+        draw_ref_marker(std::max(24.0f, sub_hz), "SUB", sub_hz > 22.0f, false);
+        draw_ref_marker(pt.mud_hz,               "MUD", mud_amt > 0.01f, true);
+        draw_ref_marker(pt.harsh_hz,             "HRS", hrs_amt > 0.01f, true);
+
+        // Real-Time Analytical Dynamic Repair EQ Transfer Curve + Shaded Cut/Boost Area
         constexpr int kEqPts = 140;
         float px0 = 0.0f, py0 = 0.0f;
         for (int i = 0; i <= kEqPts; ++i) {
             const float u = static_cast<float>(i) / static_cast<float>(kEqPts);
             const float hz = 20.0f * std::pow(1000.0f, u);
             const float db = eval_prep_eq_db(hz, sub_hz, disp_mud_db, disp_hrs_db, tilt, prof);
-            const float px = r_fft.x + 1.0f + u * (r_fft.w - 2.0f);
-            const float py = InteractiveNodePlot::db_to_y(r_fft, db, 15.0f);
+            const float px = eq_body.x + 1.0f + u * (eq_body.w - 2.0f);
+            const float py = InteractiveNodePlot::db_to_y(eq_body, db, 15.0f);
+            if ((i % 2) == 0 && std::abs(py - eq_y0) > 1.0f) {
+                c.draw_vline(px, std::min(eq_y0, py), std::max(eq_y0, py),
+                             (db < 0.0f) ? p.accent.with_alpha(38) : p.accent2.with_alpha(38));
+            }
             if (i > 0) {
                 c.draw_line_aa(px0, py0, px, py, 0.95f, p.accent);
             }
             px0 = px; py0 = py;
         }
-
-        // 4 Live Calibrated CAD Repair Nodes (SUB, MUD, HRS, AIR)
-        InteractiveNodePlot np;
-        std::vector<PlotNode> nodes = {
-            {"S", std::max(24.0f, sub_hz), (sub_hz > 22.0f) ? -3.0f : 0.0f, 0.7f, 20, 200, -15, 15, sub_hz > 22.0f, false},
-            {"M", pt.mud_hz, disp_mud_db, pt.mud_q, 20, 20000, -15, 15, mud_amt > 0.01f, true},
-            {"H", pt.harsh_hz, disp_hrs_db, pt.harsh_q, 20, 20000, -15, 15, hrs_amt > 0.01f, true},
-            {"T", 9500.0f, tilt * 4.8f, 0.7f, 20, 20000, -15, 15, std::abs(tilt) > 0.02f, false}
-        };
-        np.draw_nodes(c, r_fft, p, nodes, -1, -1, 15.0f);
-        c.draw_text(r_fft.x + 5.0f, r_fft.y + 5.0f, "FFT + DYNAMIC REPAIR CURVE", 5.3f, p.text_dim, CadCanvas::Align::Left, 0.9f);
 
         // 2. Pro-C / Kotelnikov Scrolling Gain Reduction & Level Trace
         plug->gr_widget.draw(c, r_gr, p, 18.0f);

@@ -1201,7 +1201,11 @@ private:
             std::snprintf(buf, sz, "2D XY RETICLE  /  DRAG TO CALIBRATE  /  SHIFT: 10X FINE  /  R-CLICK: RESET");
             return;
         }
-        std::snprintf(buf, sz, "XY RETICLE: DRAG   /   SHIFT: 10X FINE   /   R-CLICK: RESET   /   WHEEL: STEP");
+        if (m_spec.xy_pad.enabled) {
+            std::snprintf(buf, sz, "XY RETICLE: DRAG   /   SHIFT: 10X FINE   /   R-CLICK: RESET   /   WHEEL: STEP");
+        } else {
+            std::snprintf(buf, sz, "SLIDERS: DRAG   /   SHIFT: 10X FINE   /   R-CLICK: RESET   /   WHEEL: STEP");
+        }
     }
 
     void draw_footer_strip() {
