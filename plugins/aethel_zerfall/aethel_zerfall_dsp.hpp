@@ -282,43 +282,9 @@ public:
         }
 
         // --------------------------------------------------------------------
-        // Stage 3: Berlin Cassette Transport (Dual-LFO Wow/Flutter + Azimuth)
-        // --------------------------------------------------------------------
-        m_buf_l[m_wr] = yl;
-        m_buf_r[m_wr] = yr;
-
-        const float wow_inc = 0.52f * m_inv_sr; // 0.52 Hz reel eccentricity
-        const float flt_inc = 5.73f * m_inv_sr; // 5.73 Hz capstan flutter
-        const float wow_l = std::sin(m_wow_phase * 6.2831853f);
-        const float wow_r = std::sin((m_wow_phase + 0.045f) * 6.2831853f);
-        const float flt_l = std::sin(m_flt_phase * 6.2831853f);
-        const float flt_r = std::sin((m_flt_phase + 0.135f) * 6.2831853f);
-        m_wow_phase += wow_inc;
-        if (m_wow_phase >= 1.0f) m_wow_phase -= 1.0f;
-        m_flt_phase += flt_inc;
-        if (m_flt_phase >= 1.0f) m_flt_phase -= 1.0f;
-
-        if (wobble > 0.001f) {
-            const float ms_to_smp = m_sr * 0.001f;
-            const float wob_sq = wobble * wobble;
-            const float base_ms = 1.6f + wobble * 7.5f;
-            const float mod_l_ms = wow_l * (0.20f + wob_sq * 4.2f) + flt_l * (wobble * 0.72f);
-            const float mod_r_ms = wow_r * (0.20f + wob_sq * 4.2f) + flt_r * (wobble * 0.72f);
-            m_last_azimuth_ms = mod_r_ms - mod_l_ms;
-            const float dl = std::max(2.0f, (base_ms + mod_l_ms) * ms_to_smp);
-            const float dr = std::max(2.0f, (base_ms + mod_r_ms) * ms_to_smp);
-            const float wl = read_cubic(m_buf_l.data(), m_wr, dl);
-            const float wr_ = read_cubic(m_buf_r.data(), m_wr, dr);
-            const float fade = std::min(1.0f, wobble * 25.0f);
-            yl = yl * (1.0f - fade) + wl * fade;
-            yr = yr * (1.0f - fade) + wr_ * fade;
-        } else {
-            m_last_azimuth_ms = 0.0f;
-        }
-        m_wr = (m_wr + 1u) & kDelayMask;
-
-        // --------------------------------------------------------------------
-        // Stage 4: Asymmetric Magnetic Tape Saturation (Loudness-Neutral RMS)
+        // Stage 3: Asymmetric Magnetic Tape Saturation (Loudness-Neutral RMS)
+        //   (Tape Transport Wow/Flutter runs AFTER the Wet/Dry blend below
+        //    so parallel saturation/crush NEVER comb-phases against dry!)
         // --------------------------------------------------------------------
         const float tape_drv = (mode == TOPO_SP1200_DAC) ? (drive * 0.55f) : drive;
         if (tape_drv > 0.003f) {
@@ -408,9 +374,47 @@ public:
             m_dropout_env = 1.0f;
         }
 
+        // Parallel Wet/Dry Mix BEFORE Tape Transport Delay -> ZERO comb-phasing at any Mix %!
         const float dry = 1.0f - mix;
-        out_l = in_l * dry + yl * mix;
-        out_r = in_r * dry + yr * mix;
+        float mix_l = in_l * dry + yl * mix;
+        float mix_r = in_r * dry + yr * mix;
+
+        // Stage 7: Berlin Cassette Transport (Dual-LFO Wow/Flutter + Azimuth, scaled by Mix)
+        m_buf_l[m_wr] = mix_l;
+        m_buf_r[m_wr] = mix_r;
+
+        const float wow_inc = 0.52f * m_inv_sr; // 0.52 Hz reel eccentricity
+        const float flt_inc = 5.73f * m_inv_sr; // 5.73 Hz capstan flutter
+        const float wow_l = std::sin(m_wow_phase * 6.2831853f);
+        const float wow_r = std::sin((m_wow_phase + 0.045f) * 6.2831853f);
+        const float flt_l = std::sin(m_flt_phase * 6.2831853f);
+        const float flt_r = std::sin((m_flt_phase + 0.135f) * 6.2831853f);
+        m_wow_phase += wow_inc;
+        if (m_wow_phase >= 1.0f) m_wow_phase -= 1.0f;
+        m_flt_phase += flt_inc;
+        if (m_flt_phase >= 1.0f) m_flt_phase -= 1.0f;
+
+        const float eff_wob = wobble * mix;
+        if (eff_wob > 0.001f) {
+            const float ms_to_smp = m_sr * 0.001f;
+            const float wob_sq = eff_wob * eff_wob;
+            const float base_ms = 1.6f + eff_wob * 7.5f;
+            const float mod_l_ms = wow_l * (0.20f + wob_sq * 4.2f) + flt_l * (eff_wob * 0.72f);
+            const float mod_r_ms = wow_r * (0.20f + wob_sq * 4.2f) + flt_r * (eff_wob * 0.72f);
+            m_last_azimuth_ms = mod_r_ms - mod_l_ms;
+            const float dl = std::max(2.0f, (base_ms + mod_l_ms) * ms_to_smp);
+            const float dr = std::max(2.0f, (base_ms + mod_r_ms) * ms_to_smp);
+            const float wl = read_cubic(m_buf_l.data(), m_wr, dl);
+            const float wr_ = read_cubic(m_buf_r.data(), m_wr, dr);
+            const float fade = std::min(1.0f, eff_wob * 25.0f);
+            out_l = mix_l * (1.0f - fade) + wl * fade;
+            out_r = mix_r * (1.0f - fade) + wr_ * fade;
+        } else {
+            m_last_azimuth_ms = 0.0f;
+            out_l = mix_l;
+            out_r = mix_r;
+        }
+        m_wr = (m_wr + 1u) & kDelayMask;
 
         // Capture decimated oscilloscope waveform for CAD display
         if (++m_scope_decim >= 6) {

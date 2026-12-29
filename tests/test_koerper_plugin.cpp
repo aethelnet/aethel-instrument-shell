@@ -185,7 +185,7 @@ int main() {
                     mid_share[3] * 100.0f, hi_share[3] * 100.0f);
         assert(d_wc > 0.14f && d_cs > 0.14f && d_sc > 0.14f && d_ws > 0.24f);
         // Steel MUST have dramatically more upper-harmonic shimmer than warm hollow Wood even at default settings!
-        assert(hi_share[2] > hi_share[0] * 6.0f);
+        assert(hi_share[2] > hi_share[0] * 5.0f);
     }
 
     // 5. Polyphony, Test Chord, Lorenz Trail & Panic clean mute

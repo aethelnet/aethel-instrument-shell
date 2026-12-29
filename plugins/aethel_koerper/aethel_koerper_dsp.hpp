@@ -525,22 +525,24 @@ public:
         const float G3  = G2 * G;
         const float G4  = G2 * G2;
 
-        // Resonance k_res: 0 .. 3.70 with FULL DC/sub-bass passband preservation!
-        const float k_res = p_drive * p_drive * (topology == 2 ? 3.68f : 3.45f);
-        const float drv   = 1.25f + p_drive * 2.8f;
-        const float bass_comp = 1.0f + 0.94f * k_res; // 100% preserves 40-120 Hz club sub at high Resonance!
+        // Resonance k_res: 0 .. 3.88 with FULL DC/sub-bass passband preservation!
+        const float k_res = p_drive * p_drive * (topology == 2 ? 3.90f : 3.80f);
+        const float drv   = 1.15f + p_drive * 2.6f;
+        const float bass_comp = 1.0f + 0.90f * k_res; // 100% preserves 40-120 Hz club sub at high Resonance!
 
         auto process_ladder_4p = [&](float x, float s[4]) noexcept -> float {
             const float xin = std::tanh(x * drv) * (bass_comp / std::tanh(drv));
             const float S = G3 * s[0] + G2 * s[1] + G * s[2] + s[3];
             const float u = (xin - k_res * S) / (1.0f + k_res * G4);
-            float y = std::tanh(u * 1.15f); // Fat warm transistor input core!
+            // 1.75x analog headroom inside ladder poles lets high k_res SING & SQUELCH before soft-limiting!
+            float y = 1.70f * std::tanh(u * 0.78f);
             for (int st = 0; st < 4; ++st) {
                 const float v = (y - s[st]) * G;
                 y = v + s[st];
-                s[st] = std::tanh(y + v); // Saturating Liquid-ODE pole integrator!
+                s[st] = 1.80f * std::tanh((y + v) * (1.0f / 1.80f));
             }
-            return y;
+            const float pd_hi = std::max(0.0f, (p_drive - 0.50f) / 0.50f);
+            return std::tanh(y * (0.90f + 1.65f * pd_hi * pd_hi));
         };
 
         float sw_pre_l = ca_l * vactrol;
@@ -687,6 +689,13 @@ public:
             yl = std::tanh((lad_l * dry_w + cb_l * wet_w) * 1.22f) + sub_floor * 0.35f;
             yr = std::tanh((lad_r * dry_w + cb_r * wet_w) * 1.22f) + sub_floor * 0.35f;
         }
+
+        // Warm transistor console drive (clean below 50% so Wood stays pure; roars & growls HARD 50% -> 100%!)
+        const float pd_hi = std::max(0.0f, (p_drive - 0.50f) / 0.50f);
+        const float post_drv = 1.0f + pd_hi * pd_hi * 4.8f;
+        const float post_norm = 1.0f / std::tanh(post_drv);
+        yl = std::tanh(yl * post_drv) * post_norm;
+        yr = std::tanh(yr * post_drv) * post_norm;
 
         // Vactrol VCA coupling (in Acid/LPG mode makes notes bounce optically!)
         const float vca = (topology == 2) ? (0.10f + 0.90f * vactrol) : 1.0f;

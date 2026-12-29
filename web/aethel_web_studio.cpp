@@ -104,18 +104,18 @@ public:
         const float k_click = wn * m_kick_pitch_env * m_kick_pitch_env * 0.25f;
         const float kick = std::tanh((std::sin(kTwoPi * m_kick_phi) + k_click) * 1.45f) * m_kick_env * 0.68f;
 
-        // Snare / Clap (resonant 195 Hz shell + stereo crisp noise)
-        m_snare_env *= std::exp(-1.0f / (0.095f * fsr));
-        m_snare_phi += 195.0f / fsr;
+        // Snare / Clap (resonant 235 Hz woody mud body + bright 3.8 kHz crisp snap for PREP/TRANSIENT/ODE COMP!)
+        m_snare_env *= std::exp(-1.0f / (0.105f * fsr));
+        m_snare_phi += 235.0f / fsr;
         if (m_snare_phi >= 1.0f) m_snare_phi -= 1.0f;
-        const float snare_body = std::sin(kTwoPi * m_snare_phi) * m_snare_env * m_snare_env * 0.30f;
-        const float snare_n    = wn * m_snare_env * 0.38f;
+        const float snare_body = std::sin(kTwoPi * m_snare_phi) * m_snare_env * 0.34f;
+        const float snare_n    = wn * m_snare_env * 0.44f;
 
-        // Hi-hat (high-passed metallic noise)
-        m_hat_env *= std::exp(-1.0f / ((m_hat_open ? 0.085f : 0.022f) * fsr));
-        const float c_hh = 1.0f - std::exp(-kTwoPi * 6200.0f / fsr);
+        // Hi-hat + 4 kHz ride sizzle (gives P05 PREP Harsh Repair & P07 Sidechain Focus real treble meat!)
+        m_hat_env *= std::exp(-1.0f / ((m_hat_open ? 0.095f : 0.028f) * fsr));
+        const float c_hh = 1.0f - std::exp(-kTwoPi * 3600.0f / fsr);
         m_hat_hp += c_hh * (wn - m_hat_hp);
-        const float hat = (wn - m_hat_hp) * m_hat_env * 0.28f;
+        const float hat = (wn - m_hat_hp) * m_hat_env * 0.42f;
 
         // Rolling warm saw+sub bass (gives mud/sub/harmonic meat for PREP & ODE COMP!)
         m_sub_env *= std::exp(-1.0f / (0.140f * fsr));
@@ -202,10 +202,10 @@ struct AethelWebStudio {
         for (int i = 0; i < 7;  ++i) p_zerfall[i]    = static_cast<float>(aethel_zerfall::kParamRanges[i].def_v);
         for (int i = 0; i < 7;  ++i) p_resonanz[i]   = static_cast<float>(aethel_resonanz::kParamRanges[i].def_v);
         for (int i = 0; i < 7;  ++i) p_liquid_ode[i] = static_cast<float>(aethel_plugin::kParamRanges[i].def_v);
-        // Make KÖRPER Corpus & ODE COMP shine right out of the box in browser audition!
-        p_koerper[aethel_koerper::pid_CORPUS_MIX] = 0.74f;
+        // Balanced KÖRPER default so BOTH Body Material AND 24dB ODE Drive/Resonance roar immediately!
+        p_koerper[aethel_koerper::pid_CORPUS_MIX] = 0.60f;
         p_koerper[aethel_koerper::pid_MATERIAL]   = 0.42f;
-        p_ode_comp[0] = -22.0f; // Threshold -22 dB for immediate audible & visible GR!
+        p_ode_comp[0] = -24.0f; // Threshold -24 dB for immediate audible & visible GR + Cross-Head Flux!
     }
 
     void init(double sample_rate) noexcept {
