@@ -80,6 +80,7 @@ struct XyPadSpec {
     const char *x_label{""};
     const char *y_label{""};
     float plot_bottom_inset{52.0f};
+    float plot_width_ratio{1.0f};
 };
 
 struct FactoryPreset {
@@ -566,8 +567,10 @@ private:
     }
 
     Rect stage_plot_rect() const noexcept {
+        const float full_w = m_stage_rect.w - 50.0f;
+        const float ratio = std::clamp(m_spec.xy_pad.plot_width_ratio, 0.25f, 1.0f);
         return {m_stage_rect.x + 36.0f, m_stage_rect.y + 22.0f,
-                m_stage_rect.w - 50.0f, m_stage_rect.h - 22.0f - m_spec.xy_pad.plot_bottom_inset};
+                full_w * ratio, m_stage_rect.h - 22.0f - m_spec.xy_pad.plot_bottom_inset};
     }
 
     static Rect slider_track_rect(Rect cell) noexcept {

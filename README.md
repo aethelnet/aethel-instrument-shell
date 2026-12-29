@@ -33,9 +33,11 @@ Every instrument built on `Aethel Instrument Shell` ships automatically with:
 ![Fluid Responsive CAD Layout — Tall 2x3 and Widescreen 3x2 Studio Console](docs/assets/aethel_fluid_responsive_cad.png)
 
 ## Catalog
-- **`P01` · Aethel Liquid ODE** — Continuous-Time Tustin ODE Multimode Filter (`LP / BP / HP`) & Buchla 292 CdS Vactrol Low-Pass Gate (`plugins/aethel_liquid_ode/`)
-- **`P02` · Aethel RESONANZ** — 4-Tap Modal Comb Resonator, 4-Voice Polyphonic MIDI Chord Lock & Reverse Sub-Octave Grain Cloud (`plugins/aethel_resonanz/`)
-- **`P03` · Aethel ZERFALL** — Berlin Degradation Console: Buchla Wavefolder, SP-1200 12-Bit Fractional DAC, Dual-LFO Berlin Cassette Transport (Loudness-Neutral Saturation + Signal-Gated Oxide Hiss/Dither) & Cytomic ZDF SSM2044 Filter (`plugins/aethel_zerfall/`)
+- **`P01` · Aethel Liquid ODE** *(Free)* — Continuous-Time Tustin ODE Multimode Filter (`LP / BP / HP`) & Buchla 292 CdS Vactrol Low-Pass Gate (`plugins/aethel_liquid_ode/`)
+- **`P02` · Aethel RESONANZ** *(Free)* — 4-Tap Modal Comb Resonator, 4-Voice Polyphonic MIDI Chord Lock & Reverse Sub-Octave Grain Cloud (`plugins/aethel_resonanz/`)
+- **`P03` · Aethel ZERFALL** *(Flagship)* — Berlin Degradation Console: Buchla Wavefolder, SP-1200 12-Bit Fractional DAC, Dual-LFO Berlin Cassette Transport (Loudness-Neutral Saturation + Signal-Gated Oxide Hiss/Dither) & Cytomic ZDF SSM2044 Filter (`plugins/aethel_zerfall/`)
+- **`P04` · Aethel METER** *(Free)* — Calibrated ITU-R BS.1770-4 LUFS (`Momentary / Short-Term / Gated Integrated`), 4× Oversampled True-Peak ISP, Live 1024-pt Tilted FFT & 45° M/S Vectorscope (`plugins/aethel_meter/`)
+- **`P05` · Aethel PREP** *(Flagship)* — Surgical Track-Prep & Repair Console: Phase-Clean Sub HPF + Bass Mono-Maker, Dynamic Mud & Harshness Repair, Analog Spectral Tilt + Air, Continuous-Time ODE Leveler & C2-Smooth Safety Clipper (`plugins/aethel_prep/`)
 
 ## Building & Testing
 ```bash

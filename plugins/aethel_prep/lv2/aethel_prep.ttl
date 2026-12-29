@@ -1,0 +1,68 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
+
+<https://aethelburg.network/lv2/aethel-prep>
+    a lv2:Plugin , lv2:DynamicsPlugin ;
+    doap:name "Aethel PREP" ;
+    doap:maintainer [
+        foaf:name "Aethel Audio" ;
+        foaf:homepage <https://odyssey.aethelburg.network> ;
+    ] ;
+    lv2:optionalFeature lv2:hardRTCapable ;
+
+    lv2:port [
+        a lv2:AudioPort , lv2:InputPort ;
+        lv2:index 0 ; lv2:symbol "in_l" ; lv2:name "In L" ;
+    ] , [
+        a lv2:AudioPort , lv2:InputPort ;
+        lv2:index 1 ; lv2:symbol "in_r" ; lv2:name "In R" ;
+    ] , [
+        a lv2:AudioPort , lv2:OutputPort ;
+        lv2:index 2 ; lv2:symbol "out_l" ; lv2:name "Out L" ;
+    ] , [
+        a lv2:AudioPort , lv2:OutputPort ;
+        lv2:index 3 ; lv2:symbol "out_r" ; lv2:name "Out R" ;
+    ] , [
+        a lv2:ControlPort , lv2:InputPort ;
+        lv2:index 4 ; lv2:symbol "sub_hz" ; lv2:name "Sub Clean" ;
+        lv2:default 32.0 ; lv2:minimum 20.0 ; lv2:maximum 200.0 ;
+        units:unit units:hz ;
+    ] , [
+        a lv2:ControlPort , lv2:InputPort ;
+        lv2:index 5 ; lv2:symbol "mud" ; lv2:name "Mud Repair" ;
+        lv2:default 22.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ;
+        units:unit units:pc ;
+    ] , [
+        a lv2:ControlPort , lv2:InputPort ;
+        lv2:index 6 ; lv2:symbol "harsh" ; lv2:name "Harsh Tame" ;
+        lv2:default 20.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ;
+        units:unit units:pc ;
+    ] , [
+        a lv2:ControlPort , lv2:InputPort ;
+        lv2:index 7 ; lv2:symbol "tilt" ; lv2:name "Tilt / Air" ;
+        lv2:default 10.0 ; lv2:minimum -100.0 ; lv2:maximum 100.0 ;
+        units:unit units:pc ;
+    ] , [
+        a lv2:ControlPort , lv2:InputPort ;
+        lv2:index 8 ; lv2:symbol "control" ; lv2:name "ODE Control" ;
+        lv2:default 28.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ;
+        units:unit units:pc ;
+    ] , [
+        a lv2:ControlPort , lv2:InputPort ;
+        lv2:index 9 ; lv2:symbol "clip" ; lv2:name "Safe Clip" ;
+        lv2:default 18.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ;
+        units:unit units:pc ;
+    ] , [
+        a lv2:ControlPort , lv2:InputPort ;
+        lv2:index 10 ; lv2:symbol "profile" ; lv2:name "Track Profile" ;
+        lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 3 ;
+        lv2:portProperty lv2:integer , lv2:enumeration ;
+        lv2:scalePoint [ rdfs:label "Drum / Perc" ; rdf:value 0 ] ;
+        lv2:scalePoint [ rdfs:label "Bass / Sub" ; rdf:value 1 ] ;
+        lv2:scalePoint [ rdfs:label "Synth / Pad" ; rdf:value 2 ] ;
+        lv2:scalePoint [ rdfs:label "Master / Bus" ; rdf:value 3 ] ;
+    ] .
