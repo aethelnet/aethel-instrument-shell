@@ -116,6 +116,10 @@ struct PluginUiSpec {
     bool default_light{false};           // True -> Braun Atelier Warm-Anodized Light theme
     bool is_instrument{false};           // True -> Synth Shell mode (POLY/MONO/UNI, TEST, PANIC, L/R meters)
     uint32_t latency_samples{0};         // Reported lookahead latency for footer badge
+    int default_width{640};              // Base logical width (e.g. 640 standard, 860 flagship)
+    int default_height{464};             // Base logical height (e.g. 464 standard, 560 flagship)
+    int preferred_slider_cols{0};        // 0 = responsive auto, 2 or 3 = preferred matrix columns
+    const char *col_headers[3]{nullptr, nullptr, nullptr}; // Optional 18px column section strip
     std::vector<SliderSpec> sliders;
     ModeBarSpec mode_bar{};
     XyPadSpec xy_pad{};
@@ -141,6 +145,12 @@ public:
 
     AethelCadUi(PluginUiSpec spec, PluginUiCallbacks cb)
         : m_spec(std::move(spec)), m_cb(std::move(cb)) {
+        m_base_w = std::max(kLogicalWidth, m_spec.default_width);
+        m_base_h = std::max(kLogicalHeight, m_spec.default_height);
+        m_view_w = m_base_w;
+        m_view_h = m_base_h;
+        m_log_w  = static_cast<float>(m_base_w);
+        m_log_h  = static_cast<float>(m_base_h);
         m_light_theme = PresetStore::load_theme_pref(m_spec.catalog_id, m_spec.default_light);
         m_user_presets = PresetStore::load_user_presets(m_spec.catalog_id);
         apply_theme_palette();
@@ -192,12 +202,12 @@ public:
     }
 
     // Fluid responsive architectural CAD viewport: fills 100% of ANY (view_w x view_h) edge-to-edge!
-    // Mathematically guarantees m_log_w >= 640 and m_log_h >= 464 so NO controls ever clip or collide!
+    // Mathematically guarantees m_log_w >= m_base_w and m_log_h >= m_base_h so NO controls ever clip!
     void set_viewport_size(int view_w, int view_h) {
         if (view_w < 64 || view_h < 64) return;
-        const float sx = static_cast<float>(view_w) / static_cast<float>(kLogicalWidth);
-        const float sy = static_cast<float>(view_h) / static_cast<float>(kLogicalHeight);
-        const float new_scale = std::clamp(std::min(sx, sy), 0.75f, 2.0f);
+        const float sx = static_cast<float>(view_w) / static_cast<float>(m_base_w);
+        const float sy = static_cast<float>(view_h) / static_cast<float>(m_base_h);
+        const float new_scale = std::clamp(std::min(sx, sy), 0.70f, 2.0f);
         const float new_lw = static_cast<float>(view_w) / new_scale;
         const float new_lh = static_cast<float>(view_h) / new_scale;
         const bool changed = (view_w != m_view_w) || (view_h != m_view_h) ||
@@ -214,9 +224,9 @@ public:
     }
 
     void set_scale_from_host(float new_scale) {
-        const float s = std::clamp(new_scale, 0.75f, 2.5f);
-        set_viewport_size(static_cast<int>(std::lround(kLogicalWidth * s)),
-                          static_cast<int>(std::lround(kLogicalHeight * s)));
+        const float s = std::clamp(new_scale, 0.70f, 2.5f);
+        set_viewport_size(static_cast<int>(std::lround(m_base_w * s)),
+                          static_cast<int>(std::lround(m_base_h * s)));
     }
 
     bool request_viewport_resize(int req_w, int req_h) {
@@ -233,9 +243,9 @@ public:
     }
 
     bool set_scale(float new_scale) {
-        const float s = std::clamp(new_scale, 0.75f, 2.5f);
-        return request_viewport_resize(static_cast<int>(std::lround(kLogicalWidth * s)),
-                                       static_cast<int>(std::lround(kLogicalHeight * s)));
+        const float s = std::clamp(new_scale, 0.70f, 2.5f);
+        return request_viewport_resize(static_cast<int>(std::lround(m_base_w * s)),
+                                       static_cast<int>(std::lround(m_base_h * s)));
     }
 
     void render(float dt_sec = 0.033f) {
@@ -550,19 +560,28 @@ private:
         //   - Widescreen (W >= 860 && H <= 600 && N >= 6): sleek 3 columns x 2 rows (extra room for Analyzer!)
         //   - Default / Tall: classic 2 columns x ceil(N/2) rows, capped row height so extra height goes to Analyzer!
         const int n_sliders = static_cast<int>(m_spec.sliders.size());
-        m_slider_cols = (n_sliders >= 6 && W >= 860.0f && H <= 600.0f) ? 3 : 2;
+        if (m_spec.preferred_slider_cols >= 2 && m_spec.preferred_slider_cols <= 3 && n_sliders >= m_spec.preferred_slider_cols) {
+            m_slider_cols = m_spec.preferred_slider_cols;
+        } else {
+            m_slider_cols = (n_sliders >= 6 && W >= 860.0f && H <= 600.0f) ? 3 : 2;
+        }
         const int rows = std::max(1, (n_sliders + m_slider_cols - 1) / m_slider_cols);
-        const float base_row_h = (m_slider_cols == 3) ? 52.0f : (146.0f / 3.0f);
-        const float extra_row_h = std::clamp((H - 464.0f) * 0.03f, 0.0f, 8.0f);
+        const float base_row_h = (rows >= 4) ? 45.0f : ((m_slider_cols == 3) ? 52.0f : (146.0f / 3.0f));
+        const float extra_row_h = std::clamp((H - static_cast<float>(m_base_h)) * 0.03f, 0.0f, 8.0f);
         const float row_h = base_row_h + extra_row_h;
         const float matrix_h = row_h * static_cast<float>(rows);
 
+        const bool has_col_hdrs = (m_slider_cols == 3 && m_spec.col_headers[0] != nullptr);
+        const float col_hdr_h = has_col_hdrs ? 18.0f : 0.0f;
+
         const float footer_y = H - kFooterH;
         const float matrix_y = footer_y - matrix_h;
-        const float mode_y   = matrix_y - mode_h;
+        const float col_hdr_y = matrix_y - col_hdr_h;
+        const float mode_y   = col_hdr_y - mode_h;
 
-        m_stage_rect = {0.0f, kHeaderH + kUtilH, W, std::max(120.0f, mode_y - (kHeaderH + kUtilH))};
-        m_mode_rect  = (mode_h > 0.0f) ? Rect{0.0f, mode_y, W, mode_h} : Rect{};
+        m_stage_rect   = {0.0f, kHeaderH + kUtilH, W, std::max(120.0f, mode_y - (kHeaderH + kUtilH))};
+        m_mode_rect    = (mode_h > 0.0f) ? Rect{0.0f, mode_y, W, mode_h} : Rect{};
+        m_col_hdr_rect = has_col_hdrs ? Rect{0.0f, col_hdr_y, W, col_hdr_h} : Rect{};
 
         m_slider_rects.clear();
         const float col_w = W / static_cast<float>(m_slider_cols);
@@ -1056,6 +1075,23 @@ private:
         auto &c = m_canvas;
         const auto &p = m_pal;
 
+        // Optional 18px Flagship 3-Column Architectural Section Header Strip
+        if (m_col_hdr_rect.h > 0.5f && m_slider_cols == 3) {
+            const float cw = m_col_hdr_rect.w / 3.0f;
+            c.fill_rect(m_col_hdr_rect.x, m_col_hdr_rect.y, m_col_hdr_rect.w, m_col_hdr_rect.h, p.bg);
+            for (int col = 0; col < 3; ++col) {
+                const float cx = m_col_hdr_rect.x + col * cw;
+                if (col > 0) c.draw_vline(cx, m_col_hdr_rect.y, m_col_hdr_rect.bottom(), p.border);
+                const Color dot_c = (col == 0) ? p.accent : ((col == 1) ? p.accent2 : p.text_pri);
+                c.fill_rect(cx + 12.0f, m_col_hdr_rect.y + 6.0f, 4.0f, 5.0f, dot_c);
+                if (m_spec.col_headers[col]) {
+                    c.draw_text(cx + 22.0f, m_col_hdr_rect.y + 6.0f, m_spec.col_headers[col],
+                                5.8f, p.text_dim, CadCanvas::Align::Left, 1.05f);
+                }
+            }
+            c.draw_hline(m_col_hdr_rect.x, m_col_hdr_rect.right(), m_col_hdr_rect.bottom() - 1.0f, p.border);
+        }
+
         for (size_t i = 0; i < m_spec.sliders.size() && i < m_slider_rects.size(); ++i) {
             const auto &s = m_spec.sliders[i];
             const Rect cell = m_slider_rects[i];
@@ -1072,8 +1108,9 @@ private:
 
             char idx_buf[8]{};
             std::snprintf(idx_buf, sizeof(idx_buf), "P%u", static_cast<unsigned>(i + 1));
-            c.draw_text(cell.x + 14.0f, cell.y + 9.0f, idx_buf, 6.8f, is_drag ? p.accent : p.text_dim, CadCanvas::Align::Left, 1.0f);
-            c.draw_text(cell.x + 34.0f, cell.y + 8.5f, s.label, 7.6f, is_drag ? p.text_pri : p.text_sec, CadCanvas::Align::Left, 1.05f);
+            c.draw_text(cell.x + 14.0f, cell.y + 8.5f, idx_buf, 6.6f, is_drag ? p.accent : p.text_dim, CadCanvas::Align::Left, 1.0f);
+            const float lbl_x = cell.x + ((i >= 9) ? 39.0f : 33.0f);
+            c.draw_text(lbl_x, cell.y + 8.0f, s.label, 7.2f, is_drag ? p.text_pri : p.text_sec, CadCanvas::Align::Left, 1.05f);
 
             char val_txt[48]{};
             if (m_cb.format_param) {
@@ -1246,6 +1283,8 @@ private:
     CadCanvas m_canvas;
     float m_scale{1.0f};
     float m_backing_scale{2.0f}; // Native 2x Subpixel HiDPI / 2x SSAA default!
+    int m_base_w{kLogicalWidth};
+    int m_base_h{kLogicalHeight};
     int m_view_w{kLogicalWidth};
     int m_view_h{kLogicalHeight};
     float m_log_w{static_cast<float>(kLogicalWidth)};
@@ -1257,6 +1296,7 @@ private:
     Rect m_util_rect{};
     Rect m_stage_rect{};
     Rect m_mode_rect{};
+    Rect m_col_hdr_rect{};
     Rect m_resize_rect{};
     std::vector<Rect> m_slider_rects;
 

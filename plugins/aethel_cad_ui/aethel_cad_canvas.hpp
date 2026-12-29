@@ -464,8 +464,16 @@ public:
     static float measure_text(const char *txt, float px_height) noexcept {
         if (!txt || !*txt) return 0.0f;
         float w = 0.0f;
-        for (const char *p = txt; *p; ++p) {
-            w += char_advance(*p, px_height);
+        for (const unsigned char *p = reinterpret_cast<const unsigned char *>(txt); *p; ) {
+            char ch = static_cast<char>(*p++);
+            if (static_cast<unsigned char>(ch) == 0xC3u && *p) {
+                const unsigned char b2 = *p++;
+                if (b2 == 0x84u || b2 == 0xA4u) ch = 'A';
+                else if (b2 == 0x96u || b2 == 0xB6u) ch = 'O';
+                else if (b2 == 0x9Cu || b2 == 0xBCu) ch = 'U';
+                else ch = ' ';
+            }
+            w += char_advance(ch, px_height);
         }
         return std::max(0.0f, w - px_height * 0.10f);
     }
@@ -484,13 +492,31 @@ public:
         // Thin razor-sharp Rotring technical pen width
         const float hw = std::clamp(px_height * 0.044f * weight, 0.36f, 1.05f);
 
-        for (const char *p = txt; *p; ++p) {
-            char ch = *p;
+        for (const unsigned char *p = reinterpret_cast<const unsigned char *>(txt); *p; ) {
+            unsigned char b1 = *p++;
+            bool umlaut = false;
+            char ch = static_cast<char>(b1);
+            if (b1 == 0xC3u && *p) {
+                const unsigned char b2 = *p++;
+                if (b2 == 0x84u || b2 == 0xA4u)      { ch = 'A'; umlaut = true; }
+                else if (b2 == 0x96u || b2 == 0xB6u) { ch = 'O'; umlaut = true; }
+                else if (b2 == 0x9Cu || b2 == 0xBCu) { ch = 'U'; umlaut = true; }
+                else ch = ' ';
+            }
             if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
             const float adv = char_advance(ch, px_height);
             const float glyph_w = std::max(1.5f, adv - px_height * 0.14f);
             const float sx = glyph_w / 4.0f;
-            draw_glyph(cursor_x, base_y, ch, sx, sy, hw, c);
+            if (umlaut) {
+                // Authentic DIN 1451 umlaut: crisp twin dots cleanly above cap body!
+                const float dot_sz = std::max(1.2f, hw * 2.15f);
+                const float dy = base_y - std::max(1.5f, 1.35f * sy);
+                fill_rect(cursor_x + 0.85f * sx - dot_sz * 0.5f, dy, dot_sz, dot_sz, c);
+                fill_rect(cursor_x + 3.15f * sx - dot_sz * 0.5f, dy, dot_sz, dot_sz, c);
+                draw_glyph(cursor_x, base_y + 0.45f * sy, ch, sx, sy * 0.92f, hw, c);
+            } else {
+                draw_glyph(cursor_x, base_y, ch, sx, sy, hw, c);
+            }
             cursor_x += adv;
         }
     }

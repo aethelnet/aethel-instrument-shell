@@ -1,0 +1,104 @@
+@prefix atom:   <http://lv2plug.in/ns/ext/atom#> .
+@prefix doap:   <http://usefulinc.com/ns/doap#> .
+@prefix foaf:   <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:    <http://lv2plug.in/ns/lv2core#> .
+@prefix midi:   <http://lv2plug.in/ns/ext/midi#> .
+@prefix pg:     <http://lv2plug.in/ns/ext/port-groups#> .
+@prefix rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix units:  <http://lv2plug.in/ns/extensions/units#> .
+@prefix urid:   <http://lv2plug.in/ns/ext/urid#> .
+
+<https://aethelburg.network/#aethel-audio>
+	a foaf:Person ;
+	foaf:name "Aethel Audio" ;
+	foaf:homepage <https://odyssey.aethelburg.network> .
+
+<https://aethelburg.network/lv2/aethel-koerper#out>
+	a pg:StereoGroup , pg:OutputGroup ;
+	lv2:name "Stereo Out" ;
+	lv2:symbol "out" .
+
+<https://aethelburg.network/lv2/aethel-koerper>
+	a lv2:Plugin , doap:Project , lv2:InstrumentPlugin ;
+	doap:name "Aethel KOERPER" ;
+	doap:maintainer <https://aethelburg.network/#aethel-audio> ;
+	lv2:minorVersion 1 ;
+	lv2:microVersion 0 ;
+	lv2:requiredFeature urid:map ;
+	lv2:optionalFeature lv2:hardRTCapable ;
+	pg:mainOutput <https://aethelburg.network/lv2/aethel-koerper#out> ;
+	rdfs:comment "Flagship 8-Voice Berlin Hybrid Synthesizer — TZFM + Buchla Wavefolder into Physical-Modeling Waveguide, Polyphonic Liquid-ODE Vactrol LPG, 3D Lorenz Chaos Attractor & Berlin Stage." ;
+
+	lv2:port [
+		a lv2:InputPort , atom:AtomPort ;
+		atom:bufferType atom:Sequence ;
+		atom:supports midi:MidiEvent ;
+		lv2:designation lv2:control ;
+		lv2:index 0 ; lv2:symbol "midi_in" ; lv2:name "MIDI In" ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 1 ; lv2:symbol "out_l" ; lv2:name "Out Left" ;
+		pg:group <https://aethelburg.network/lv2/aethel-koerper#out> ; lv2:designation pg:left ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 2 ; lv2:symbol "out_r" ; lv2:name "Out Right" ;
+		pg:group <https://aethelburg.network/lv2/aethel-koerper#out> ; lv2:designation pg:right ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 3 ; lv2:symbol "fm_index" ; lv2:name "TZFM Index" ;
+		lv2:default 56.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 4 ; lv2:symbol "body_decay" ; lv2:name "Body Decay" ;
+		lv2:default 66.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 5 ; lv2:symbol "vactrol_env" ; lv2:name "Vactrol Env" ;
+		lv2:default 52.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 6 ; lv2:symbol "fm_ratio" ; lv2:name "FM Ratio" ;
+		lv2:default 43.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 7 ; lv2:symbol "material" ; lv2:name "Material / Disp" ;
+		lv2:default 44.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 8 ; lv2:symbol "chaos_depth" ; lv2:name "Lorenz Chaos" ;
+		lv2:default 34.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 9 ; lv2:symbol "wavefold" ; lv2:name "Buchla Fold" ;
+		lv2:default 38.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 10 ; lv2:symbol "ode_cutoff" ; lv2:name "ODE LPG Cutoff" ;
+		lv2:default 64.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 11 ; lv2:symbol "chaos_rate" ; lv2:name "Chaos Rate" ;
+		lv2:default 42.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 12 ; lv2:symbol "core_blend" ; lv2:name "Core A to Body" ;
+		lv2:default 62.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 13 ; lv2:symbol "ode_drive" ; lv2:name "ODE Drive / Res" ;
+		lv2:default 42.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 14 ; lv2:symbol "berlin_stage" ; lv2:name "Berlin Stage" ;
+		lv2:default 44.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 15 ; lv2:symbol "topology" ; lv2:name "Hybrid Topology" ;
+		lv2:default 0.0 ; lv2:minimum 0.0 ; lv2:maximum 3.0 ;
+		lv2:portProperty lv2:integer , lv2:enumeration ;
+		lv2:scalePoint [ rdfs:label "Hybrid Excite"  ; rdf:value 0.0 ; ] ,
+		               [ rdfs:label "Dual Parallel"  ; rdf:value 1.0 ; ] ,
+		               [ rdfs:label "West-Coast LPG" ; rdf:value 2.0 ; ] ,
+		               [ rdfs:label "Chaos Monolith" ; rdf:value 3.0 ; ] ;
+	] .
