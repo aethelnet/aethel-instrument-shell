@@ -43,7 +43,7 @@ static const clap_plugin_descriptor_t s_aethel_koerper_desc = {
     "https://github.com/aethelnet/aethel-instrument-shell",
     "https://aethelnet.gumroad.com/",
     "1.0.0",
-    "Flagship 8-Voice Berlin Hybrid Synthesizer — TZFM + Buchla Wavefolder into Physical-Modeling Waveguide, Polyphonic Liquid-ODE Vactrol LPG, 3D Lorenz Chaos Attractor & Berlin Stage.",
+    "Flagship 8-Voice Berlin Hybrid Synth — 5-Osc PolyBLEP Analog Swarm & Hard-Sync into 8-Mode Physical Corpus (Wood/Concrete/Steel/Choir), 24dB/oct Saturating Liquid-ODE Ladder, 3D Lorenz Chaos & Warehouse Stage.",
     s_kr_features
 };
 
@@ -121,10 +121,10 @@ bool kr_param_get_info(const clap_plugin_t *, uint32_t idx, clap_param_info_t *i
     info->default_value = kParamRanges[idx].def_v;
 
     static constexpr const char *kNames[kParamCount] = {
-        "TZFM Index", "Body Decay", "Vactrol Env",
-        "FM Ratio", "Material / Disp", "Lorenz Chaos",
-        "Buchla Fold", "ODE LPG Cutoff", "Chaos Rate",
-        "Core A to Body", "ODE Drive / Res", "Berlin Stage",
+        "Swarm Detune", "Corpus Ring Q", "Vactrol Env",
+        "Osc Morph", "Body Material", "Lorenz Chaos",
+        "Sync / Fold", "ODE 24dB Cutoff", "Chaos Rate",
+        "Corpus Mix", "ODE Drive / Res", "Warehouse Stage",
         "Hybrid Topology"
     };
     static constexpr const char *kMods[kParamCount] = {
@@ -146,29 +146,33 @@ bool kr_param_get_value(const clap_plugin_t *plugin, clap_id id, double *out_val
     return true;
 }
 
-bool kr_param_value_to_text(const clap_plugin_t *plugin, clap_id id, double v, char *buf, uint32_t sz) {
+bool kr_param_value_to_text(const clap_plugin_t *, clap_id id, double v, char *buf, uint32_t sz) {
     if (!buf || sz == 0) return false;
-    const int32_t topo = (plugin && plugin->plugin_data)
-        ? static_cast<AethelKoerperPlug *>(plugin->plugin_data)->p_topology.load(std::memory_order_relaxed) : 0;
+    const float fv = static_cast<float>(std::clamp(v, 0.0, 1.0));
     switch (id) {
-        case pid_FM_RATIO:
-            std::snprintf(buf, sz, "%.2f:1", compute_fm_ratio(static_cast<float>(v), topo));
+        case pid_MATERIAL:
+            std::snprintf(buf, sz, "%s", material_zone_label(fv));
             return true;
+        case pid_BODY_RING: {
+            const float q = 3.2f * std::pow(10.5f, fv);
+            std::snprintf(buf, sz, "Q %.1f", q);
+            return true;
+        }
         case pid_ODE_CUTOFF: {
-            const float hz = cutoff_param_to_hz(static_cast<float>(v));
+            const float hz = cutoff_param_to_hz(fv);
             if (hz >= 1000.0f) std::snprintf(buf, sz, "%.2f KHZ", hz * 0.001f);
             else std::snprintf(buf, sz, "%d HZ", static_cast<int>(std::lround(hz)));
             return true;
         }
-        case pid_BODY_DECAY: {
-            const float sec = 0.16f * std::pow(55.0f, static_cast<float>(std::clamp(v, 0.0, 1.0)));
-            if (sec >= 1.0f) std::snprintf(buf, sz, "%.2f S", sec);
-            else std::snprintf(buf, sz, "%d MS", static_cast<int>(std::lround(sec * 1000.0f)));
+        case pid_CHAOS_RATE: {
+            const float hz = 0.16f * std::pow(95.0f, fv);
+            std::snprintf(buf, sz, "%.2f HZ", hz);
             return true;
         }
-        case pid_CHAOS_RATE: {
-            const float hz = 0.14f * std::pow(95.0f, static_cast<float>(std::clamp(v, 0.0, 1.0)));
-            std::snprintf(buf, sz, "%.2f HZ", hz);
+        case pid_OSC_MORPH: {
+            if (fv < 0.34f) std::snprintf(buf, sz, "SAW %d%%", static_cast<int>(std::lround(fv * 100.0f)));
+            else if (fv < 0.65f) std::snprintf(buf, sz, "PWM %d%%", static_cast<int>(std::lround(fv * 100.0f)));
+            else std::snprintf(buf, sz, "5TH %d%%", static_cast<int>(std::lround(fv * 100.0f)));
             return true;
         }
         case pid_TOPOLOGY: {
@@ -301,9 +305,9 @@ bool kr_note_ports_get(const clap_plugin_t *, uint32_t idx, bool is_input, clap_
 }
 static const clap_plugin_note_ports_t s_kr_note_ports = {kr_note_ports_count, kr_note_ports_get};
 
-struct KoerperStateV1 {
-    uint32_t magic{0x414B5250u}; // 'AKRP' (distinct version=10)
-    uint32_t version{10};
+struct KoerperStateV2 {
+    uint32_t magic{0x414B5250u}; // 'AKRP'
+    uint32_t version{11};
     float p[12];
     int32_t topology;
     int32_t voice_mode;
@@ -313,7 +317,7 @@ struct KoerperStateV1 {
 bool kr_state_save(const clap_plugin_t *plugin, const clap_ostream_t *s) {
     if (!plugin || !s) return false;
     auto *plug = static_cast<AethelKoerperPlug *>(plugin->plugin_data);
-    KoerperStateV1 st{};
+    KoerperStateV2 st{};
     for (int i = 0; i < 12; ++i) st.p[i] = plug->p[i].load(std::memory_order_relaxed);
     st.topology   = plug->p_topology.load(std::memory_order_relaxed);
     st.voice_mode = plug->shell_params.routing.load(std::memory_order_relaxed);
@@ -324,7 +328,7 @@ bool kr_state_save(const clap_plugin_t *plugin, const clap_ostream_t *s) {
 bool kr_state_load(const clap_plugin_t *plugin, const clap_istream_t *s) {
     if (!plugin || !s) return false;
     auto *plug = static_cast<AethelKoerperPlug *>(plugin->plugin_data);
-    KoerperStateV1 st{};
+    KoerperStateV2 st{};
     uint8_t *dst = reinterpret_cast<uint8_t *>(&st);
     size_t got = 0;
     while (got < sizeof(st)) {
@@ -332,7 +336,7 @@ bool kr_state_load(const clap_plugin_t *plugin, const clap_istream_t *s) {
         if (r <= 0) return false;
         got += static_cast<size_t>(r);
     }
-    if (st.magic != 0x414B5250u || st.version != 10) return false;
+    if (st.magic != 0x414B5250u || (st.version != 10 && st.version != 11)) return false;
     for (int i = 0; i < 12; ++i) plug->store_param_val(static_cast<uint32_t>(i), st.p[i]);
     plug->store_param_val(pid_TOPOLOGY, st.topology);
     plug->shell_params.routing.store(std::clamp(st.voice_mode, 0, 2), std::memory_order_relaxed);
@@ -353,17 +357,17 @@ static const clap_plugin_tail_t s_kr_tail = {kr_tail_get};
 
 // ============================================================================
 // Flagship 860x560 Berlin Studio Console CAD UI:
-//   [HYBRID CORPUS SCOPE & SIGNAL FLOW] | [3D LORENZ CHAOS ATTRACTOR] | [ODE LPG + SPECTRUM]
-//   [01 HYBRID EXCITE | 02 DUAL PARALLEL | 03 WEST-COAST LPG | 04 CHAOS MONOLITH]
-//   [CORE A: TZFM + FOLD] | [CORE B: KÖRPER + ODE LPG] | [MATRIX: CHAOS + BERLIN STAGE]
+//   [CORPUS WAVEFORM + SIGNAL FLOW] | [3D LORENZ CHAOS ATTRACTOR] | [24DB ODE LADDER + SPECTRUM]
+//   [01 CORPUS EXCITE | 02 REESE / SWARM | 03 ACID / LPG | 04 CHAOS MONOLITH]
+//   [CORE A: SWARM + SYNC] | [CORE B: 8-MODE KÖRPER + 24DB ODE] | [MATRIX: LORENZ + WAREHOUSE]
 // ============================================================================
 
 static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
     PluginUiSpec spec{};
     spec.brand = "AETHEL";
-    spec.title = "K\xC3\x96RPER"; // Renders authentic DIN 1451 German "KÖRPER"!!
+    spec.title = "K\xC3\x96RPER";
     spec.catalog_id = "S03";
-    spec.subtitle = "FLAGSHIP 8-VOICE BERLIN HYBRID SYNTH  /  TZFM -> WAVEGUIDE + ODE LPG + LORENZ CHAOS";
+    spec.subtitle = "FLAGSHIP BERLIN HYBRID SYNTH  /  ANALOG SWARM -> 8-MODE CORPUS + 24DB ODE LADDER";
     spec.param_count = kParamCount;
     spec.accent = Color::hex(0xE04A2E);   // Braun Signal Vermilion
     spec.accent2 = Color::hex(0x6CA4BC);  // Oscilloscope Cold Steel-Cyan
@@ -372,22 +376,23 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
     spec.default_width = kFlagshipW;
     spec.default_height = kFlagshipH;
     spec.preferred_slider_cols = 3;
-    spec.col_headers[0] = "CORE A  //  TZFM + WAVEFOLDER";
-    spec.col_headers[1] = "CORE B  //  K\xC3\x96RPER + LIQUID ODE";
-    spec.col_headers[2] = "MATRIX  //  CHAOS + BERLIN STAGE";
+    spec.col_headers[0] = "CORE A  //  ANALOG SWARM + SYNC";
+    spec.col_headers[1] = "CORE B  //  8-MODE K\xC3\x96RPER + 24DB ODE";
+    spec.col_headers[2] = "MATRIX  //  LORENZ + WAREHOUSE";
 
-    // 10 Curated Flagship Berlin Factory Presets (ordered P1..P12 + Topology)
+    // 10 Unmistakable Berlin/Berghain/Industrial/Acid/Choir Factory Presets
+    // Order: [P1_SWARM, P2_RING, P3_VAC, P4_MORPH, P5_MAT, P6_CHAOS, P7_SYNC, P8_CUT, P9_RATE, P10_CMIX, P11_DRV, P12_STG, TOPO]
     spec.presets = {
-        {"K\xC3\x96RPER MONOLITH", {0.56, 0.66, 0.52, 0.43, 0.44, 0.34, 0.38, 0.64, 0.42, 0.62, 0.42, 0.44, 0.0}},
-        {"BERGHAIN SUB CELL",      {0.68, 0.48, 0.32, 0.14, 0.25, 0.18, 0.58, 0.46, 0.30, 0.45, 0.62, 0.28, 2.0}},
-        {"LORENZ GLASS CHOIR",     {0.52, 0.84, 0.86, 0.57, 0.82, 0.64, 0.42, 0.72, 0.36, 0.76, 0.36, 0.74, 0.0}},
-        {"BUCHLA CONCRETE",        {0.76, 0.38, 0.22, 0.29, 0.68, 0.26, 0.78, 0.58, 0.55, 0.68, 0.56, 0.24, 2.0}},
-        {"H8RED ELECTRO LEAD",     {0.74, 0.54, 0.38, 0.43, 0.56, 0.24, 0.70, 0.68, 0.60, 0.34, 0.68, 0.38, 1.0}},
-        {"METALLIC MEMBRANE",      {0.62, 0.78, 0.64, 0.72, 0.92, 0.48, 0.54, 0.78, 0.52, 0.82, 0.46, 0.58, 0.0}},
-        {"DUB TECHNO VESSEL",      {0.44, 0.62, 0.44, 0.43, 0.32, 0.28, 0.32, 0.50, 0.25, 0.58, 0.48, 0.82, 1.0}},
-        {"CATHEDRAL CHAOS",        {0.60, 0.92, 0.90, 0.64, 0.76, 0.82, 0.50, 0.66, 0.32, 0.74, 0.52, 0.86, 3.0}},
-        {"SUBTERRANEAN BASS",      {0.48, 0.40, 0.28, 0.00, 0.18, 0.14, 0.44, 0.38, 0.20, 0.30, 0.72, 0.22, 2.0}},
-        {"HYPER-PLUCK ARPS",       {0.82, 0.46, 0.16, 0.57, 0.58, 0.22, 0.60, 0.74, 0.66, 0.70, 0.38, 0.34, 0.0}}
+        {"K\xC3\x96RPER MONOLITH", {0.52, 0.58, 0.54, 0.34, 0.42, 0.32, 0.36, 0.56, 0.44, 0.58, 0.48, 0.46, 0.0}},
+        {"BERGHAIN REESE",         {0.84, 0.36, 0.62, 0.14, 0.35, 0.24, 0.22, 0.42, 0.26, 0.32, 0.64, 0.38, 1.0}},
+        {"DARK CHOIR CORPUS",      {0.68, 0.78, 0.80, 0.28, 0.96, 0.38, 0.20, 0.72, 0.28, 0.88, 0.36, 0.76, 0.0}},
+        {"HARD-SYNC ACID",         {0.18, 0.44, 0.26, 0.48, 0.62, 0.22, 0.84, 0.48, 0.58, 0.64, 0.82, 0.24, 2.0}},
+        {"STEEL BUNKER STAB",      {0.46, 0.72, 0.22, 0.82, 0.68, 0.26, 0.42, 0.66, 0.50, 0.78, 0.54, 0.56, 0.0}},
+        {"BUCHLA VACTROL BASS",    {0.24, 0.38, 0.34, 0.12, 0.20, 0.18, 0.68, 0.44, 0.35, 0.52, 0.66, 0.20, 2.0}},
+        {"LORENZ DRONE WALL",      {0.76, 0.84, 0.92, 0.74, 0.86, 0.84, 0.52, 0.62, 0.32, 0.76, 0.58, 0.88, 3.0}},
+        {"WAREHOUSE SUPERSAW",     {0.92, 0.30, 0.48, 0.20, 0.28, 0.16, 0.14, 0.78, 0.34, 0.18, 0.38, 0.64, 1.0}},
+        {"CONCRETE SUB CELL",      {0.12, 0.54, 0.28, 0.08, 0.36, 0.14, 0.30, 0.34, 0.22, 0.48, 0.70, 0.22, 1.0}},
+        {"HAUNTED FORMANT PAD",    {0.62, 0.88, 0.90, 0.52, 0.98, 0.58, 0.28, 0.68, 0.22, 0.84, 0.44, 0.86, 3.0}}
     };
 
     spec.mode_bar.enabled = true;
@@ -395,38 +400,37 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
     spec.mode_bar.count = 4;
     for (int i = 0; i < 4; ++i) spec.mode_bar.labels[i] = kTopologyLabels[i];
 
-    // Opinionated Rohde & Schwarz 3-panel Flagship Observatory (sliders govern!)
     spec.xy_pad.enabled = false;
 
     spec.sliders = {
         // Row 0
-        {pid_FM_INDEX,     "TZFM INDEX",      0.0, 1.0, kParamRanges[pid_FM_INDEX].def_v,     false,
-         "P1 TZFM INDEX  /  THROUGH-ZERO LINEAR FM DEPTH (MODULATED BY LORENZ X)"},
-        {pid_BODY_DECAY,   "BODY DECAY",      0.0, 1.0, kParamRanges[pid_BODY_DECAY].def_v,   false,
-         "P2 BODY DECAY  /  PITCH-EXACT WAVEGUIDE T60 RING TIME & CAVITY RESONANCE"},
+        {pid_SWARM,        "SWARM DETUNE",    0.0, 1.0, kParamRanges[pid_SWARM].def_v,        false,
+         "P1 SWARM  /  5-OSC POLYBLEP ANALOG SUPERSAW & BERGHAIN REESE STEREO DETUNE"},
+        {pid_BODY_RING,    "CORPUS RING Q",   0.0, 1.0, kParamRanges[pid_BODY_RING].def_v,    false,
+         "P2 RING Q  /  8-MODE PHYSICAL CORPUS RESONANCE DECAY (CABINET TO CATHEDRAL)"},
         {pid_VACTROL_ENV,  "VACTROL ENV",     0.0, 1.0, kParamRanges[pid_VACTROL_ENV].def_v,  false,
-         "P3 VACTROL ENV  /  PERC PLUCK -> BUCHLA 292 CDS OPTICAL RING -> SWELL PAD"},
+         "P3 VACTROL  /  PERC STAB -> BUCHLA 292 CDS OPTICAL RING -> WAREHOUSE PAD"},
         // Row 1
-        {pid_FM_RATIO,     "FM RATIO",        0.0, 1.0, kParamRanges[pid_FM_RATIO].def_v,     false,
-         "P4 FM RATIO  /  MODULATOR:CARRIER RATIO WITH MUSICAL HARMONIC DETENTS"},
-        {pid_MATERIAL,     "MATERIAL / DISP", 0.0, 1.0, kParamRanges[pid_MATERIAL].def_v,     false,
-         "P5 MATERIAL  /  WOOD/SKIN -> STEEL STRING -> 2-STAGE GLASS/METAL DISPERSION"},
+        {pid_OSC_MORPH,    "OSC MORPH",       0.0, 1.0, kParamRanges[pid_OSC_MORPH].def_v,    false,
+         "P4 MORPH  /  SUB-HEAVY SAW -> HOLLOW PWM SQUARE -> 5TH/OCT POWER CHORD STACK"},
+        {pid_MATERIAL,     "BODY MATERIAL",   0.0, 1.0, kParamRanges[pid_MATERIAL].def_v,     false,
+         "P5 MATERIAL  /  WOOD CHEST -> CONCRETE BUNKER -> STEEL PLATE -> DARK CHOIR"},
         {pid_CHAOS_DEPTH,  "LORENZ CHAOS",    0.0, 1.0, kParamRanges[pid_CHAOS_DEPTH].def_v,  false,
-         "P6 CHAOS  /  3D LORENZ ATTRACTOR MODULATING INDEX (X), ODE CUTOFF (Y) & BODY (Z)"},
+         "P6 CHAOS  /  3D LORENZ ATTRACTOR WARPING SWARM/SYNC (X), LADDER (Y) & BODY (Z)"},
         // Row 2
-        {pid_WAVEFOLD,     "BUCHLA FOLD",     0.0, 1.0, kParamRanges[pid_WAVEFOLD].def_v,     false,
-         "P7 BUCHLA FOLD  /  3-STAGE WEST-COAST SINE WAVEFOLDER + SELF-FM FEEDBACK"},
-        {pid_ODE_CUTOFF,   "ODE LPG CUTOFF",  0.0, 1.0, kParamRanges[pid_ODE_CUTOFF].def_v,   false,
-         "P8 ODE CUTOFF  /  PER-VOICE POLYPHONIC LIQUID-ODE & CDS VACTROL LPG CUTOFF"},
+        {pid_SYNC_FOLD,    "SYNC / FOLD",     0.0, 1.0, kParamRanges[pid_SYNC_FOLD].def_v,    false,
+         "P7 SYNC/FOLD  /  POLYBLEP HARD-SYNC SCREAMER + ANALOG WAVEFOLDER GRIT"},
+        {pid_ODE_CUTOFF,   "ODE 24DB CUTOFF", 0.0, 1.0, kParamRanges[pid_ODE_CUTOFF].def_v,   false,
+         "P8 ODE CUTOFF  /  PER-VOICE 4-POLE 24DB/OCT SATURATING LIQUID-ODE LADDER"},
         {pid_CHAOS_RATE,   "CHAOS RATE",      0.0, 1.0, kParamRanges[pid_CHAOS_RATE].def_v,   false,
-         "P9 CHAOS RATE  /  LORENZ DIFFERENTIAL EQUATION INTEGRATION SPEED (0.14..13 HZ)"},
+         "P9 CHAOS RATE  /  LORENZ DIFFERENTIAL EQUATION INTEGRATION SPEED"},
         // Row 3
-        {pid_CORE_BLEND,   "CORE A -> BODY",  0.0, 1.0, kParamRanges[pid_CORE_BLEND].def_v,   false,
-         "P10 CORE BLEND  /  MORPH DIRECT CORE A <-> CORE A EXCITING K\xC3\x96RPER WAVEGUIDE"},
+        {pid_CORPUS_MIX,   "CORPUS MIX",      0.0, 1.0, kParamRanges[pid_CORPUS_MIX].def_v,   false,
+         "P10 CORPUS MIX  /  ANALOG SWARM DIRECT <-> 8-MODE PHYSICAL K\xC3\x96RPER BODY"},
         {pid_ODE_DRIVE,    "ODE DRIVE / RES", 0.0, 1.0, kParamRanges[pid_ODE_DRIVE].def_v,    false,
-         "P11 ODE DRIVE  /  PER-VOICE NONLINEAR TUSTIN-ODE CORE SATURATION & RESONANCE"},
-        {pid_BERLIN_STAGE, "BERLIN STAGE",    0.0, 1.0, kParamRanges[pid_BERLIN_STAGE].def_v, false,
-         "P12 BERLIN STAGE  /  BUILT-IN RESONANZ REVERSE-GRAIN CLOUD + ZERFALL TAPE"}
+         "P11 ODE DRIVE  /  4-POLE TRANSISTOR SATURATION + BASS-COMPENSATED RESONANCE"},
+        {pid_BERLIN_STAGE, "WAREHOUSE STAGE", 0.0, 1.0, kParamRanges[pid_BERLIN_STAGE].def_v, false,
+         "P12 STAGE  /  BBD ENSEMBLE CHORUS + CONCRETE DIFFUSION + ZERFALL TAPE"}
     };
 
     PluginUiCallbacks cb{};
@@ -436,8 +440,8 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
         plug->ui_queue.push({t, id, v});
         if (t == UiParamEvent::Change) plug->store_param_val(id, v);
     };
-    cb.format_param = [plug](uint32_t id, double v, char *buf, size_t sz) {
-        kr_param_value_to_text(&plug->plugin, id, v, buf, static_cast<uint32_t>(sz));
+    cb.format_param = [](uint32_t id, double v, char *buf, size_t sz) {
+        kr_param_value_to_text(nullptr, id, v, buf, static_cast<uint32_t>(sz));
     };
     cb.get_meters = [plug]() -> MeterSnapshot {
         return {plug->telemetry.out_l_peak.load(std::memory_order_relaxed),
@@ -448,7 +452,7 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
 
     cb.draw_stage = [plug](CadCanvas &c, Rect s, const Palette &p, float) {
         const int topo   = std::clamp(static_cast<int>(std::round(plug->get_param_val(pid_TOPOLOGY))), 0, 3);
-        const float rat  = compute_fm_ratio(static_cast<float>(plug->get_param_val(pid_FM_RATIO)), topo);
+        const float mat  = static_cast<float>(plug->get_param_val(pid_MATERIAL));
         const float cut  = static_cast<float>(plug->get_param_val(pid_ODE_CUTOFF));
         const float drv  = static_cast<float>(plug->get_param_val(pid_ODE_DRIVE));
         const float ch_d = static_cast<float>(plug->get_param_val(pid_CHAOS_DEPTH));
@@ -462,8 +466,9 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
         const float e_l  = plug->telemetry.env_lpg.load(std::memory_order_relaxed);
 
         char hdr[140]{};
-        std::snprintf(hdr, sizeof(hdr), "HYBRID ARCHITECTURE // %s // RATIO:%.2F:1 // ODE:%dHZ // VOICES:%d/8",
-                      kTopologyLabels[topo], rat, static_cast<int>(std::lround(cutoff_param_to_hz(cut))), voices);
+        std::snprintf(hdr, sizeof(hdr), "HYBRID ARCHITECTURE // %s // BODY:%s // LADDER:%dHZ // VOICES:%d/8",
+                      kTopologyLabels[topo], material_zone_label(mat),
+                      static_cast<int>(std::lround(cutoff_param_to_hz(cut))), voices);
         c.draw_text(s.x + 12.0f, s.y + 7.5f, hdr, 6.0f, p.text_dim, CadCanvas::Align::Left, 0.95f);
 
         const float pad_l = 12.0f, pad_r = 12.0f, gap = 12.0f;
@@ -480,7 +485,7 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
         const float hdr_h = 16.0f;
 
         // ==================================================================
-        // PANEL 1 (LEFT): HYBRID WAVEFORM SCOPE + LIVE SIGNAL ROUTING BLOCKS
+        // PANEL 1 (LEFT): CORPUS WAVEFORM + LIVE SIGNAL ROUTING BLOCKS
         // ==================================================================
         c.stroke_rect_sharp(r_left, p.border);
         const float ly0 = r_left.y + hdr_h;
@@ -492,7 +497,6 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
         c.draw_hline(r_left.x + 1.0f, r_left.right() - 1.0f, ly0 - 1.0f, p.border);
         c.draw_text(r_left.x + 6.0f, r_left.y + 5.0f, "CORPUS WAVEFORM", 5.2f, p.text_dim, CadCanvas::Align::Left, 0.95f);
 
-        // Active MIDI note pills
         float nx = r_left.right() - 5.0f;
         for (int vi = std::min(voices, 5) - 1; vi >= 0; --vi) {
             const int mk = plug->telemetry.active_notes[vi].load(std::memory_order_relaxed);
@@ -514,9 +518,11 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
         const float amp_h = wave_h * 0.42f;
         for (int i = 0; i < 128; ++i) {
             const float u = static_cast<float>(i) / 127.0f;
+            const float saw_ref = 0.45f * (2.0f * std::fmod(u * 3.0f, 1.0f) - 1.0f)
+                                + 0.22f * std::sin(kTwoPi * u * 3.0f * (1.3f + mat * 2.4f));
             const float v = (voices > 0)
                 ? std::clamp(plug->telemetry.wave[i].load(std::memory_order_relaxed), -1.0f, 1.0f)
-                : (0.42f * std::sin(kTwoPi * u * 2.0f + 1.8f * std::sin(kTwoPi * u * 2.0f * rat)));
+                : saw_ref;
             const float px = r_left.x + 2.0f + u * (r_left.w - 4.0f);
             const float py = cy - v * amp_h;
             if ((i % 2) == 0 && std::abs(py - cy) > 1.2f) {
@@ -530,11 +536,11 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
             px0 = px; py0 = py;
         }
 
-        // Bottom 26px Live Signal Flow Architecture Block Strip!
+        // Bottom 26px Live Signal Flow Architecture Strip!
         const float fy = r_left.bottom() - flow_h;
         c.draw_hline(r_left.x + 1.0f, r_left.right() - 1.0f, fy, p.border);
-        const char *blk_lbl[4] = {"TZFM+FOLD", (topo == 2) ? "SUB+FOLD" : "K\xC3\x96RPER WG", "ODE LPG", "STAGE"};
-        const float blk_e[4]   = {e_a, (topo == 2) ? e_a : e_b, e_l, stg * std::max(e_l, 0.25f)};
+        const char *blk_lbl[4] = {"SWARM+SYNC", "8-MODE BODY", "24DB ODE", "STAGE"};
+        const float blk_e[4]   = {e_a, e_b, e_l, stg * std::max(e_l, 0.25f)};
         const float bw = (r_left.w - 30.0f) * 0.25f;
         for (int b = 0; b < 4; ++b) {
             const float bx = r_left.x + 5.0f + b * (bw + 6.5f);
@@ -543,12 +549,9 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
             const Color bc = (b == 0) ? p.accent : ((b == 1 || b == 2) ? p.accent2 : p.text_pri);
             c.fill_rect(br.x, br.y, br.w, br.h, bc.with_alpha(alpha / 3));
             c.stroke_rect_sharp(br, (blk_e[b] > 0.08f) ? bc : p.border);
-            c.draw_text(br.cx(), br.y + 5.5f, blk_lbl[b], 4.8f,
+            c.draw_text(br.cx(), br.y + 5.5f, blk_lbl[b], 4.6f,
                         (blk_e[b] > 0.08f) ? p.text_pri : p.text_dim, CadCanvas::Align::Center, 1.0f);
-            if (b < 3) {
-                const float ax = br.right() + 1.0f;
-                c.draw_hline(ax, ax + 4.5f, br.cy(), p.text_dim);
-            }
+            if (b < 3) c.draw_hline(br.right() + 1.0f, br.right() + 5.5f, br.cy(), p.text_dim);
         }
 
         // ==================================================================
@@ -571,7 +574,6 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
         c.draw_vline(mcx, my0 + 1.0f, r_mid.bottom() - 1.0f, p.grid_sub);
         c.draw_hline(r_mid.x + 1.0f, r_mid.right() - 1.0f, mcy, p.grid_sub);
 
-        // Plot live 96-point Lorenz (X, Z) butterfly trajectory with glowing trail!
         constexpr int T = KoerperTelemetry::kChaosTrail;
         const int cw = plug->telemetry.chaos_write.load(std::memory_order_relaxed);
         const float rad_x = (r_mid.w - 18.0f) * 0.48f;
@@ -593,7 +595,6 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
             }
             lx0 = px; lz0 = pz; has_prev = true;
         }
-        // Live attractor head crosshair
         const float hx = mcx + cx_l * rad_x;
         const float hz = mcy - cz_l * rad_z;
         c.fill_rect(hx - 2.5f, hz - 2.5f, 5.0f, 5.0f, p.accent);
@@ -604,29 +605,31 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
         c.draw_text(r_mid.cx(), r_mid.bottom() - 10.0f, xyz_buf, 4.7f, p.text_dim, CadCanvas::Align::Center, 0.9f);
 
         // ==================================================================
-        // PANEL 3 (RIGHT): POLYPHONIC LIQUID-ODE LPG CURVE + LIVE SPECTRUM
+        // PANEL 3 (RIGHT): 24DB/OCT LIQUID-ODE LADDER CURVE + LIVE SPECTRUM
         // ==================================================================
         plug->fft_widget.update_and_draw(c, r_rgt, p, static_cast<float>(plug->sample_rate), true, true, 3.0f, 0.35f);
-        c.draw_text(r_rgt.x + 6.0f, r_rgt.y + 4.5f, "ODE LPG + SPECTRUM", 5.2f, p.text_dim, CadCanvas::Align::Left, 0.95f);
+        c.draw_text(r_rgt.x + 6.0f, r_rgt.y + 4.5f, "24DB ODE + SPECTRUM", 5.2f, p.text_dim, CadCanvas::Align::Left, 0.95f);
 
-        // Overlay analytical 2-pole Liquid-ODE resonant filter transfer curve!
-        const float eff_cut = std::clamp(cut + ch_d * 0.24f * cy_l, 0.0f, 1.0f);
+        // Exact analytical 4-pole transistor ladder transfer magnitude |H(jw)| = |(1 + jw)^4 + k_res|^-1
+        const float eff_cut = std::clamp(cut + ch_d * 0.25f * cy_l, 0.0f, 1.0f);
         const float fc = cutoff_param_to_hz(eff_cut);
-        const float q_val = 0.68f + drv * drv * 5.8f;
+        const float k_res = drv * drv * 3.55f;
         const float fy_top = r_rgt.y + 18.0f;
         const float fy_bot = r_rgt.bottom() - 12.0f;
-        const float fy_mid = fy_top + (fy_bot - fy_top) * 0.42f; // 0 dB line
+        const float fy_mid = fy_top + (fy_bot - fy_top) * 0.42f;
         float fx0 = 0.0f, fyy0 = fy_mid;
-        for (int i = 0; i <= 72; ++i) {
-            const float u = static_cast<float>(i) / 72.0f;
-            const float f = 20.0f * std::pow(1000.0f, u); // 20 Hz .. 20 kHz log
+        for (int i = 0; i <= 76; ++i) {
+            const float u = static_cast<float>(i) / 76.0f;
+            const float f = 20.0f * std::pow(1000.0f, u);
             const float w = f / std::max(30.0f, fc);
-            const float re = 1.0f - w * w;
-            const float im = w / q_val;
-            const float mag = 1.0f / std::sqrt(re * re + im * im + 1e-6f);
-            const float db = std::clamp(20.0f * std::log10(std::max(mag, 1e-3f)), -32.0f, 16.0f);
+            // (1 + jw)^4 = (1 - 6w^2 + w^4) + j(4w - 4w^3)
+            const float w2 = w * w;
+            const float re = (1.0f - 6.0f * w2 + w2 * w2) + k_res;
+            const float im = 4.0f * w * (1.0f - w2);
+            const float mag = (1.0f + k_res) / std::sqrt(re * re + im * im + 1e-6f);
+            const float db = std::clamp(20.0f * std::log10(std::max(mag, 1e-3f)), -34.0f, 18.0f);
             const float px = r_rgt.x + 4.0f + u * (r_rgt.w - 8.0f);
-            const float py = std::clamp(fy_mid - (db / 30.0f) * (fy_bot - fy_top) * 0.62f, fy_top + 2.0f, fy_bot - 2.0f);
+            const float py = std::clamp(fy_mid - (db / 32.0f) * (fy_bot - fy_top) * 0.62f, fy_top + 2.0f, fy_bot - 2.0f);
             if (i > 0) c.draw_line_aa(fx0, fyy0, px, py, 1.05f, p.accent);
             fx0 = px; fyy0 = py;
         }
@@ -661,8 +664,7 @@ bool kr_gui_get_size(const clap_plugin_t *plugin, uint32_t *w, uint32_t *h) {
     auto *plug = static_cast<AethelKoerperPlug *>(plugin->plugin_data);
     if (!w || !h) return false;
     if (plug && plug->gui) return plug->gui->get_size(w, h);
-    *w = kFlagshipW;
-    *h = kFlagshipH;
+    *w = kFlagshipW; *h = kFlagshipH;
     return true;
 }
 bool kr_gui_can_resize(const clap_plugin_t *) { return true; }

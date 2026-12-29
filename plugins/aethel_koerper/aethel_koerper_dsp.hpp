@@ -12,25 +12,25 @@ namespace aethel_koerper {
 static constexpr float kPi = 3.14159265358979323846f;
 static constexpr float kTwoPi = 6.28318530717958647692f;
 static constexpr int kMaxVoices = 8;
-static constexpr int kMaxDelayLen = 4096; // Supports down to ~24 Hz even at 96 kHz (2x HQ)
+static constexpr int kCorpusModes = 8;
 
-// 13 Parameters arranged cleanly in 3 Architectural Columns x 4 Rows + 4-Mode Topology Bar:
-//   Col 0 (CORE A):  P1 FM_INDEX,  P4 FM_RATIO,    P7 WAVEFOLD,    P10 CORE_BLEND
-//   Col 1 (CORE B):  P2 BODY_DECAY,P5 MATERIAL,    P8 ODE_CUTOFF,  P11 ODE_DRIVE
-//   Col 2 (MATRIX):  P3 VACTROL,   P6 CHAOS_DEPTH, P9 CHAOS_RATE,  P12 BERLIN_STAGE
+// 13 Flagship Parameters arranged in 3 Architectural Columns x 4 Rows + 4-Mode Bar:
+//   Col 0 (ANALOG SWARM):    P1 SWARM DETUNE,  P4 OSC MORPH,     P7 SYNC / FOLD,    P10 CORPUS MIX
+//   Col 1 (KÖRPER + LADDER): P2 CORPUS Q/RING, P5 BODY MATERIAL, P8 ODE 24DB CUT,   P11 ODE DRIVE/RES
+//   Col 2 (CHAOS + STAGE):   P3 VACTROL ENV,   P6 LORENZ CHAOS,  P9 CHAOS RATE,     P12 WAREHOUSE STAGE
 enum ParamId : uint32_t {
-    pid_FM_INDEX     = 0,  // P1: Through-Zero Linear FM Index
-    pid_BODY_DECAY   = 1,  // P2: Waveguide & Modal Corpus T60 Decay
-    pid_VACTROL_ENV  = 2,  // P3: Macro Envelope + CdS Vactrol Optical Ring
-    pid_FM_RATIO     = 3,  // P4: Harmonic/Crystal Modulator Ratio (0.5:1 .. 7:1)
-    pid_MATERIAL     = 4,  // P5: Corpus Material (Wood/Skin -> Steel -> Glass Dispersion)
+    pid_SWARM        = 0,  // P1: 5-Osc Stereo Analog Supersaw / Reese Detune Spread
+    pid_BODY_RING    = 1,  // P2: 8-Mode Physical Corpus Q / Resonance Ring
+    pid_VACTROL_ENV  = 2,  // P3: Macro Envelope + Buchla CdS Vactrol Optical Decay
+    pid_OSC_MORPH    = 3,  // P4: Sub-Heavy Saw -> PWM Square -> 5th/Oct Power Swarm
+    pid_MATERIAL     = 4,  // P5: Wood Chest -> Concrete Bunker -> Steel Plate -> Dark Choir Formants
     pid_CHAOS_DEPTH  = 5,  // P6: 3D Lorenz Strange Attractor Modulation Depth
-    pid_WAVEFOLD     = 6,  // P7: Buchla 259 Multi-Stage Wavefolder + Self-FM
-    pid_ODE_CUTOFF   = 7,  // P8: Per-Voice Polyphonic Liquid-ODE / Vactrol LPG Cutoff
-    pid_CHAOS_RATE   = 8,  // P9: Lorenz Differential Equation Integration Speed
-    pid_CORE_BLEND   = 9,  // P10: Core A Direct <-> Core A-into-KÖRPER Injection
-    pid_ODE_DRIVE    = 10, // P11: Per-Voice Nonlinear ODE Saturation & Resonance
-    pid_BERLIN_STAGE = 11, // P12: Built-in RESONANZ Reverse-Grain + ZERFALL Analog Tape
+    pid_SYNC_FOLD    = 6,  // P7: PolyBLEP Hard-Sync Ratio Sweep + Analog Wavefolder Grit
+    pid_ODE_CUTOFF   = 7,  // P8: Per-Voice 24 dB/oct Nonlinear Liquid-ODE Ladder Cutoff
+    pid_CHAOS_RATE   = 8,  // P9: Lorenz Differential Equation Speed
+    pid_CORPUS_MIX   = 9,  // P10: Direct Analog Swarm <-> 8-Mode Physical KÖRPER Injection
+    pid_ODE_DRIVE    = 10, // P11: 4-Pole Transistor Ladder Saturation & Bass-Compensated Resonance
+    pid_BERLIN_STAGE = 11, // P12: Stereo BBD Ensemble Chorus + Warehouse Cloud + ZERFALL Tape
     pid_TOPOLOGY     = 12, // Mode Bar: 0..3
     kParamCount      = 13
 };
@@ -46,30 +46,23 @@ struct ParamRange {
 };
 
 static constexpr ParamRange kParamRanges[kParamCount] = {
-    {0.0, 1.0, 0.56}, // P1  FM INDEX
-    {0.0, 1.0, 0.66}, // P2  BODY DECAY
-    {0.0, 1.0, 0.52}, // P3  VACTROL ENV
-    {0.0, 1.0, 0.43}, // P4  FM RATIO (2.00:1)
-    {0.0, 1.0, 0.44}, // P5  MATERIAL / DISP
-    {0.0, 1.0, 0.34}, // P6  CHAOS DEPTH
-    {0.0, 1.0, 0.38}, // P7  BUCHLA FOLD
-    {0.0, 1.0, 0.64}, // P8  ODE LPG CUTOFF
-    {0.0, 1.0, 0.42}, // P9  CHAOS RATE
-    {0.0, 1.0, 0.62}, // P10 CORE A -> BODY
-    {0.0, 1.0, 0.42}, // P11 ODE DRIVE / RES
-    {0.0, 1.0, 0.44}, // P12 BERLIN STAGE
-    {0.0, 3.0, 0.0}   // TOPOLOGY (01 HYBRID EXCITE)
+    {0.0, 1.0, 0.52}, // P1  SWARM DETUNE
+    {0.0, 1.0, 0.58}, // P2  CORPUS RING (Q)
+    {0.0, 1.0, 0.54}, // P3  VACTROL ENV
+    {0.0, 1.0, 0.34}, // P4  OSC MORPH
+    {0.0, 1.0, 0.42}, // P5  BODY MATERIAL (Concrete/Steel)
+    {0.0, 1.0, 0.32}, // P6  LORENZ CHAOS
+    {0.0, 1.0, 0.36}, // P7  SYNC / FOLD
+    {0.0, 1.0, 0.56}, // P8  ODE 24DB CUTOFF
+    {0.0, 1.0, 0.44}, // P9  CHAOS RATE
+    {0.0, 1.0, 0.58}, // P10 CORPUS MIX
+    {0.0, 1.0, 0.48}, // P11 ODE DRIVE / RES
+    {0.0, 1.0, 0.46}, // P12 WAREHOUSE STAGE
+    {0.0, 3.0, 0.0}   // TOPOLOGY (01 CORPUS EXCITE)
 };
 
 static constexpr const char *kTopologyLabels[4] = {
-    "HYBRID EXCITE", "DUAL PARALLEL", "WEST-COAST LPG", "CHAOS MONOLITH"
-};
-
-static constexpr float kHarmonicRatios[8] = {
-    0.50f, 1.00f, 1.50f, 2.00f, 3.00f, 4.00f, 5.00f, 7.00f
-};
-static constexpr float kCrystalRatios[8] = {
-    0.7071f, 1.4142f, 1.6180f, 2.4142f, 2.7560f, 3.4142f, 4.6180f, 5.8284f
+    "CORPUS EXCITE", "REESE / SWARM", "ACID / LPG", "CHAOS MONOLITH"
 };
 
 static inline float clamp_param(uint32_t id, double v) noexcept {
@@ -77,24 +70,15 @@ static inline float clamp_param(uint32_t id, double v) noexcept {
     return static_cast<float>(std::clamp(v, kParamRanges[id].min_v, kParamRanges[id].max_v));
 }
 
-static inline float compute_fm_ratio(float p_ratio, int32_t topology) noexcept {
-    const float u = std::clamp(p_ratio, 0.0f, 1.0f) * 7.0f;
-    const int idx = std::min(6, static_cast<int>(std::floor(u)));
-    const float frac = u - static_cast<float>(idx);
-    float warped = 0.0f;
-    if (frac <= 0.045f) warped = 0.0f;
-    else if (frac >= 0.955f) warped = 1.0f;
-    else {
-        const float t = (frac - 0.045f) / 0.910f;
-        const float c = 2.0f * t - 1.0f;
-        warped = 0.5f + 0.5f * std::copysign(std::pow(std::abs(c), 1.55f), c);
-    }
-    const float *tbl = (topology == 3) ? kCrystalRatios : kHarmonicRatios;
-    return tbl[idx] + (tbl[idx + 1] - tbl[idx]) * warped;
+static inline float cutoff_param_to_hz(float u) noexcept {
+    return 48.0f * std::pow(360.0f, std::clamp(u, 0.0f, 1.0f)); // 48 Hz .. 17.3 kHz
 }
 
-static inline float cutoff_param_to_hz(float u) noexcept {
-    return 65.0f * std::pow(275.0f, std::clamp(u, 0.0f, 1.0f)); // 65 Hz .. 17.8 kHz
+static inline const char *material_zone_label(float m) noexcept {
+    if (m < 0.22f) return "WOOD";
+    if (m < 0.52f) return "CONCRETE";
+    if (m < 0.80f) return "STEEL";
+    return "CHOIR";
 }
 
 static inline void format_midi_note(int key, char *buf, size_t sz) noexcept {
@@ -137,8 +121,6 @@ struct KoerperTelemetry {
 
 // ============================================================================
 // Real-Time 3D Lorenz Strange Attractor (RK2 Midpoint Integrator)
-//   dx/dt = 10*(y - x),  dy/dt = x*(28 - z) - y,  dz/dt = x*y - (8/3)*z
-// Unconditionally bounded, smooth, non-repeating organic chaos!
 // ============================================================================
 class LorenzAttractor {
 public:
@@ -150,15 +132,10 @@ public:
     }
 
     inline void step(float rate01, double sr) noexcept {
-        // Integration speed from glacial 0.08x to lively 18x chaos
-        const double speed = 0.14 * std::pow(95.0, static_cast<double>(std::clamp(rate01, 0.0f, 1.0f)));
+        const double speed = 0.16 * std::pow(95.0, static_cast<double>(std::clamp(rate01, 0.0f, 1.0f)));
         const double dt = std::min(0.0035, speed / std::max(1000.0, sr));
 
-        constexpr double sigma = 10.0;
-        constexpr double rho   = 28.0;
-        constexpr double beta  = 8.0 / 3.0;
-
-        // RK2 Midpoint step for clean phase-portrait stability
+        constexpr double sigma = 10.0, rho = 28.0, beta = 8.0 / 3.0;
         const double k1x = sigma * (m_y - m_x);
         const double k1y = m_x * (rho - m_z) - m_y;
         const double k1z = m_x * m_y - beta * m_z;
@@ -175,8 +152,6 @@ public:
             std::abs(m_x) > 80.0 || std::abs(m_y) > 80.0 || std::abs(m_z) > 100.0) {
             reset();
         }
-
-        // Normalize Lorenz butterfly range smoothly to [-1 .. +1]
         m_nx = std::clamp(static_cast<float>(m_x / 20.0), -1.0f, 1.0f);
         m_ny = std::clamp(static_cast<float>(m_y / 25.0), -1.0f, 1.0f);
         m_nz = std::clamp(static_cast<float>((m_z - 25.0) / 18.0), -1.0f, 1.0f);
@@ -192,14 +167,30 @@ private:
 };
 
 // ============================================================================
-// Single KÖRPER Hybrid Voice:
-//   [Core A: TZFM + Buchla 259 Wavefolder]
-//        │  (Direct Exciter Injection or Parallel)
+// Band-Limited PolyBLEP Helper (Zero Harsh Digital Aliasing!)
+// ============================================================================
+static inline float poly_blep(float t, float dt) noexcept {
+    if (dt <= 1e-6f) return 0.0f;
+    if (t < dt) {
+        const float u = t / dt;
+        return u + u - u * u - 1.0f;
+    }
+    if (t > 1.0f - dt) {
+        const float u = (t - 1.0f) / dt;
+        return u * u + u + u + 1.0f;
+    }
+    return 0.0f;
+}
+
+// ============================================================================
+// Single KÖRPER Flagship Voice:
+//   [Core A: 5-Osc PolyBLEP Analog Swarm + Hard-Sync Screamer + Sub-Octave]
+//        │  (Direct or Excited into Physical Corpus)
 //        ▼
-//   [Core B: Pitch-Exact Dispersive Waveguide + 3-Mode Resonant Body]
+//   [Core B: 8-Mode Physical Corpus Bank (Wood -> Concrete -> Steel -> Choir)]
 //        │
 //        ▼
-//   [Per-Voice Polyphonic Tustin Liquid-ODE Filter & CdS Vactrol LPG]
+//   [Per-Voice 4-Pole 24 dB/oct Saturating Liquid-ODE Ladder + Vactrol LPG]
 // ============================================================================
 class KoerperVoice {
 public:
@@ -209,26 +200,17 @@ public:
     }
 
     void reset() noexcept {
-        m_active = false;
-        m_gate = false;
-        m_sustained = false;
-        m_panic = false;
+        m_active = m_gate = m_sustained = m_panic = false;
         m_midi_key = -1;
         m_note_id = -1;
         m_age = 0;
-        m_car_phi = m_mod1_phi = m_mod2_phi = m_sub_phi = 0.0;
-        m_mod_prev1 = m_mod_prev2 = m_mod2_prev = 0.0f;
-        m_tz_dc_x = m_tz_dc_y = 0.0f;
-        m_wg_write = 0;
-        m_wg_lp = 0.0f;
-        m_ap1_x = m_ap1_y = m_ap2_x = m_ap2_y = 0.0f;
-        m_wg_dc_x = m_wg_dc_y = 0.0f;
-        m_exc_env = 0.0f;
-        m_amp_env = m_vac_fast = m_vac_slow = 0.0f;
+        for (int i = 0; i < 5; ++i) m_sw_phi[i] = 0.0f;
+        m_sync_phi = m_sub_phi = 0.0f;
+        for (int k = 0; k < kCorpusModes; ++k) { m_m1[k] = m_m2[k] = 0.0f; }
+        for (int s = 0; s < 4; ++s) { m_lad_l[s] = m_lad_r[s] = 0.0f; }
+        m_amp_env = m_vac_fast = m_vac_slow = m_flt_env = 0.0f;
         m_amp_stage = EnvStage::Idle;
-        m_ode_ic1 = m_ode_ic2 = 0.0f;
-        for (int k = 0; k < 3; ++k) { m_m1[k] = m_m2[k] = 0.0f; }
-        std::memset(m_wg_buf, 0, sizeof(m_wg_buf));
+        m_last_core_a = m_last_body = m_last_lpg = 0.0f;
     }
 
     void note_on(int midi_key, float velocity, int32_t note_id,
@@ -237,7 +219,7 @@ public:
         const double target_hz = 440.0 * std::pow(2.0, (static_cast<double>(midi_key) - 69.0) / 12.0);
         m_midi_key = midi_key;
         m_note_id = note_id;
-        m_vel = std::clamp(velocity, 0.06f, 1.0f);
+        m_vel = std::clamp(velocity, 0.08f, 1.0f);
         m_detune_ratio = std::pow(2.0, static_cast<double>(detune_cents) / 1200.0);
         m_pan = std::clamp(pan_pos, -1.0f, 1.0f);
         m_age = age;
@@ -246,27 +228,25 @@ public:
         m_panic = false;
         m_active = true;
         m_target_hz = target_hz;
-        m_rng = 0x9E3779B9u ^ (seed * 2654435761u) ^ static_cast<uint32_t>(midi_key * 97);
 
         if (!legato_glide || m_cur_hz <= 1.0) {
             m_cur_hz = target_hz;
-            m_car_phi = 0.0;
-            m_mod1_phi = 0.0;
-            m_mod2_phi = 0.125 * static_cast<double>(seed & 3u);
-            m_sub_phi = 0.0;
-            m_mod_prev1 = m_mod_prev2 = m_mod2_prev = 0.0f;
-            m_tz_dc_x = m_tz_dc_y = 0.0f;
-            // Clear waveguide gently for clean pitch onset without clicks
-            std::memset(m_wg_buf, 0, sizeof(m_wg_buf));
-            m_wg_lp = 0.0f;
-            m_ap1_x = m_ap1_y = m_ap2_x = m_ap2_y = 0.0f;
-            m_wg_dc_x = m_wg_dc_y = 0.0f;
+            // Analog free-running phase spread across the 5 swarm oscillators (zero robotic comb spike!)
+            uint32_t h = seed * 2654435761u + static_cast<uint32_t>(midi_key * 131);
+            m_sw_phi[0] = 0.0f; // Center oscillator phase-locked for punchy bass attack!
+            for (int i = 1; i < 5; ++i) {
+                h = h * 1664525u + 1013904223u;
+                m_sw_phi[i] = static_cast<float>((h >> 8) & 0xFFFFu) / 65536.0f;
+            }
+            m_sync_phi = 0.0f;
+            m_sub_phi = 0.0f;
+            for (int k = 0; k < kCorpusModes; ++k) { m_m1[k] *= 0.25f; m_m2[k] *= 0.25f; }
         }
 
         m_amp_stage = EnvStage::Attack;
-        m_exc_env = 1.0f;
-        m_vac_fast = std::max(m_vac_fast, 0.15f);
-        m_vac_slow = std::max(m_vac_slow, 0.08f);
+        m_flt_env = 1.0f;
+        m_vac_fast = std::max(m_vac_fast, 0.12f);
+        m_vac_slow = std::max(m_vac_slow, 0.06f);
     }
 
     void note_off(bool pedal_down) noexcept {
@@ -288,7 +268,6 @@ public:
         m_gate = false;
         m_sustained = false;
         m_panic = true;
-        m_exc_env = 0.0f;
         m_amp_stage = EnvStage::Release;
     }
 
@@ -312,28 +291,28 @@ public:
         }
 
         const float sr = static_cast<float>(m_sr);
-        const float p_index   = p[pid_FM_INDEX];
-        const float p_decay   = p[pid_BODY_DECAY];
-        const float p_vac     = p[pid_VACTROL_ENV];
-        const float p_ratio   = p[pid_FM_RATIO];
-        const float p_mat     = p[pid_MATERIAL];
-        const float p_chaos   = p[pid_CHAOS_DEPTH];
-        const float p_fold    = p[pid_WAVEFOLD];
-        const float p_cut     = p[pid_ODE_CUTOFF];
-        const float p_blend   = p[pid_CORE_BLEND];
-        const float p_drive   = p[pid_ODE_DRIVE];
+        const float p_swarm  = p[pid_SWARM];
+        const float p_ring   = p[pid_BODY_RING];
+        const float p_vac    = p[pid_VACTROL_ENV];
+        const float p_morph  = p[pid_OSC_MORPH];
+        const float p_mat    = p[pid_MATERIAL];
+        const float p_chaos  = p[pid_CHAOS_DEPTH];
+        const float p_sync   = p[pid_SYNC_FOLD];
+        const float p_cut    = p[pid_ODE_CUTOFF];
+        const float p_cmix   = p[pid_CORPUS_MIX];
+        const float p_drive  = p[pid_ODE_DRIVE];
 
         // ------------------------------------------------------------------
-        // 1. Macro Envelope + Organic Buchla 292 CdS Vactrol Dual-Decay Ring
+        // 1. Macro Envelope + Buchla 292 CdS Vactrol Optical Tail
         // ------------------------------------------------------------------
         const float att_ms = (p_vac < 0.62f)
-            ? (0.55f + p_vac * 5.0f)
-            : (3.65f + std::pow((p_vac - 0.62f) / 0.38f, 2.0f) * 380.0f);
-        const float dec_ms = 38.0f * std::pow(145.0f, p_vac);
-        const float rel_ms = 48.0f * std::pow(75.0f, p_vac);
-        const float sus_lvl = (p_vac < 0.25f)
-            ? (0.05f + p_vac * 0.45f)
-            : std::clamp(0.16f + (p_vac - 0.25f) * 0.86f, 0.16f, 0.88f);
+            ? (0.5f + p_vac * 5.5f)
+            : (3.9f + std::pow((p_vac - 0.62f) / 0.38f, 2.0f) * 420.0f);
+        const float dec_ms = 36.0f * std::pow(150.0f, p_vac);
+        const float rel_ms = m_panic ? 6.0f : (44.0f * std::pow(72.0f, p_vac));
+        const float sus_lvl = (p_vac < 0.22f)
+            ? (0.04f + p_vac * 0.55f)
+            : std::clamp(0.16f + (p_vac - 0.22f) * 0.90f, 0.16f, 0.92f);
 
         const float c_att = 1.0f - std::exp(-1.0f / std::max(1.0f, att_ms * 0.001f * sr));
         const float c_dec = 1.0f - std::exp(-1.0f / std::max(1.0f, dec_ms * 0.001f * sr));
@@ -341,278 +320,276 @@ public:
 
         if (m_amp_stage == EnvStage::Attack) {
             m_amp_env += c_att * (1.06f - m_amp_env);
-            if (m_amp_env >= 1.0f) {
-                m_amp_env = 1.0f;
-                m_amp_stage = EnvStage::Decay;
-            }
+            if (m_amp_env >= 1.0f) { m_amp_env = 1.0f; m_amp_stage = EnvStage::Decay; }
         } else if (m_amp_stage == EnvStage::Decay) {
             m_amp_env += c_dec * (sus_lvl - m_amp_env);
-        } else if (m_amp_stage == EnvStage::Release) {
+        } else {
             m_amp_env += c_rel * (0.0f - m_amp_env);
         }
 
-        // CdS Vactrol optical persistence: fast initial fall + luminous slow residual tail!
-        // On explicit PANIC (all_notes_off), cleanly damp both envelopes in 8 ms!
-        const float v_up   = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.0022f * sr));
-        const float v_fast = 1.0f - std::exp(-1.0f / std::max(1.0f, (m_panic ? 0.006f : (0.022f + 0.12f * p_vac)) * sr));
-        const float v_slow = 1.0f - std::exp(-1.0f / std::max(1.0f, (m_panic ? 0.008f : (0.140f + 0.85f * p_vac)) * sr));
+        const float v_up   = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.0018f * sr));
+        const float v_fast = 1.0f - std::exp(-1.0f / std::max(1.0f, (m_panic ? 0.005f : (0.018f + 0.10f * p_vac)) * sr));
+        const float v_slow = 1.0f - std::exp(-1.0f / std::max(1.0f, (m_panic ? 0.007f : (0.120f + 0.72f * p_vac)) * sr));
         const float vac_in = m_panic ? 0.0f : (m_amp_env * (0.55f + 0.45f * m_vel));
         m_vac_fast += ((vac_in > m_vac_fast) ? v_up : v_fast) * (vac_in - m_vac_fast);
         m_vac_slow += ((vac_in > m_vac_slow) ? v_up : v_slow) * (vac_in - m_vac_slow);
-        const float vactrol = 0.64f * m_vac_fast + 0.36f * m_vac_slow;
+        const float vactrol = 0.68f * m_vac_fast + 0.32f * m_vac_slow;
 
-        // Crisp exciter strike envelope (10..45 ms pulse that injects Core A into Waveguide!)
-        const float exc_ms = (topology == 3) ? 180.0f : (9.0f + p_vac * 36.0f);
-        m_exc_env *= std::exp(-1.0f / std::max(1.0f, exc_ms * 0.001f * sr));
+        // Snappy filter/sync pluck transient
+        const float fenv_dec = 1.0f - std::exp(-1.0f / std::max(1.0f, (0.025f + p_vac * 0.42f) * sr));
+        m_flt_env += fenv_dec * ((m_gate ? (sus_lvl * 0.45f) : 0.0f) - m_flt_env);
 
-        // Voice auto-sleep only once BOTH amp/vactrol AND waveguide energy have died cleanly
-        if (m_amp_stage == EnvStage::Release && vactrol < 1.8e-4f && m_last_body < 1.8e-4f) {
+        if (m_amp_stage == EnvStage::Release && vactrol < 1.8e-4f && m_last_body < 2.2e-4f) {
             m_active = false;
             out_l = out_r = 0.0f;
             return;
         }
 
         // ------------------------------------------------------------------
-        // 2. Pitch Glide + Zero-Mean Chaos Micro-Pitch (only in Chaos Monolith)
+        // 2. Pitch Glide + Chaos Pitch Drift (in Chaos Monolith only)
         // ------------------------------------------------------------------
-        const float glide_c = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.016f * sr));
+        const float glide_c = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.015f * sr));
         m_cur_hz += static_cast<double>(glide_c) * (m_target_hz - m_cur_hz);
-        const float chaos_cents = (topology == 3) ? (p_chaos * 9.0f * cx) : 0.0f;
-        const double f_car = std::clamp(
+        const float chaos_cents = (topology == 3) ? (p_chaos * 14.0f * cx) : 0.0f;
+        const double f0 = std::clamp(
             m_cur_hz * m_detune_ratio * static_cast<double>(pitch_bend_ratio) *
                 std::pow(2.0, static_cast<double>(chaos_cents) / 1200.0),
-            20.0, m_sr * 0.38);
+            20.0, m_sr * 0.36);
 
         // ------------------------------------------------------------------
-        // 3. CORE A: Through-Zero Linear FM + Buchla 259 Multi-Stage Wavefolder
+        // 3. CORE A: 5-Osc PolyBLEP Analog Swarm + Hard-Sync Screamer + Sub!
+        //    (Zero FM overlap with S02 GLASS FM — pure Berlin analog weight!)
         // ------------------------------------------------------------------
-        const float ratio = compute_fm_ratio(p_ratio, topology);
-        const double f_mod1 = std::min(f_car * static_cast<double>(ratio), m_sr * 0.44);
-        const double f_mod2 = std::min(f_mod1 * 1.41421356, m_sr * 0.44);
+        // Asymmetric JP-8000/Virus detune spread + stereo panning
+        static constexpr float kDetuneMul[5] = {0.0f, -0.44f, +0.46f, -1.00f, +1.03f};
+        static constexpr float kSwarmPan[5]  = {0.0f, -0.52f, +0.52f, -0.92f, +0.92f};
 
-        m_mod1_phi += f_mod1 * m_inv_sr; if (m_mod1_phi >= 1.0) m_mod1_phi -= 1.0;
-        m_mod2_phi += f_mod2 * m_inv_sr; if (m_mod2_phi >= 1.0) m_mod2_phi -= 1.0;
-        m_sub_phi  += (f_car * 0.5) * m_inv_sr; if (m_sub_phi >= 1.0) m_sub_phi -= 1.0;
+        const float eff_swarm = std::clamp(p_swarm + p_chaos * 0.28f * cx, 0.0f, 1.0f);
+        // Up to +/- 46 cents for huge Reese / Warehouse Supersaw!
+        const float max_cents = (topology == 1 ? 48.0f : 36.0f) * eff_swarm * eff_swarm;
 
-        // Chaos X modulates FM index & fold organically!
-        const float mod_idx = std::clamp(p_index + p_chaos * 0.42f * cx + mod_wheel * 0.45f + aftertouch * 0.35f, 0.0f, 1.40f);
-        const float mod_fld = std::clamp(p_fold  + p_chaos * 0.30f * cz, 0.0f, 1.25f);
+        // P4 OSC MORPH: 0..0.35 Sub-Saw -> 0.35..0.70 PWM Square -> 0.70..1.0 Fifth/Octave Swarm!
+        const float pw = std::clamp(0.50f - 0.38f * std::sin(p_morph * kPi) + 0.14f * p_chaos * cy, 0.10f, 0.90f);
+        const float sq_blend = (p_morph < 0.35f) ? 0.0f
+            : ((p_morph < 0.65f) ? ((p_morph - 0.35f) / 0.30f) : (1.0f - (p_morph - 0.65f) / 0.35f * 0.55f));
+        const float fifth_amt = std::clamp((p_morph - 0.62f) / 0.38f, 0.0f, 1.0f);
 
-        const float fb_avg = 0.5f * (m_mod_prev1 + m_mod_prev2);
-        const float op2 = std::sin(kTwoPi * static_cast<float>(m_mod2_phi) + (topology == 3 ? 0.85f * m_mod_prev1 : 0.0f));
-        const float raw_mod = std::sin(kTwoPi * static_cast<float>(m_mod1_phi)
-                                       + mod_fld * 1.35f * fb_avg
-                                       + (topology == 3 ? (0.75f * mod_idx * op2) : 0.0f));
-        m_mod_prev2 = m_mod_prev1;
-        m_mod_prev1 = raw_mod;
-        m_mod2_prev = op2;
+        float sw_l = 0.0f, sw_r = 0.0f;
+        bool master_wrapped = false;
+        const float side_w = 0.20f + 0.80f * std::min(1.0f, eff_swarm * 1.4f);
 
-        // Fast-settling zero-mean DC block on TZFM modulator -> < 0.5 cents pitch lock!
-        const float dc_mod = raw_mod - m_tz_dc_x + 0.9940f * m_tz_dc_y;
-        m_tz_dc_x = raw_mod;
-        m_tz_dc_y = dc_mod;
+        for (int i = 0; i < 5; ++i) {
+            // Voices 3 & 4 shift smoothly toward +7 semitones (perfect 5th = 1.4983x) or +12 st when OSC MORPH > 62%!
+            double harm_mul = 1.0;
+            if (fifth_amt > 0.01f) {
+                if (i == 3) harm_mul = 1.0 + 0.498307 * static_cast<double>(fifth_amt); // +7 st Power Fifth!
+                else if (i == 4) harm_mul = 1.0 + 1.0 * static_cast<double>(fifth_amt); // +12 st Octave!
+            }
+            const double d_rat = std::pow(2.0, static_cast<double>(kDetuneMul[i] * max_cents) / 1200.0);
+            const float dt = static_cast<float>(std::min(0.45, (f0 * harm_mul * d_rat) * m_inv_sr));
 
-        const float tz_env = (topology == 3) ? (0.45f + 0.55f * vactrol) : (0.18f + 0.82f * vactrol);
-        const float tz_depth = mod_idx * tz_env * 4.5f;
-        const double dphi = (f_car * m_inv_sr) * (1.0 + static_cast<double>(tz_depth * dc_mod));
-        m_car_phi += dphi;
-        m_car_phi -= std::floor(m_car_phi); // Symmetric Through-Zero wrap!
+            float phi = m_sw_phi[i] + dt;
+            if (phi >= 1.0f) {
+                phi -= 1.0f;
+                if (i == 0) master_wrapped = true;
+            }
+            m_sw_phi[i] = phi;
 
-        float core_a = std::sin(kTwoPi * static_cast<float>(m_car_phi));
-        // Multi-stage Buchla 259 Wavefolder
-        if (mod_fld > 0.01f) {
-            const float fg = 1.0f + mod_fld * 4.0f;
-            const float folded = 0.68f * std::sin(core_a * fg) + 0.32f * std::sin(core_a * fg * 0.5f);
-            core_a = core_a + std::min(1.0f, mod_fld * 1.35f) * (folded - core_a);
+            // Band-limited PolyBLEP Sawtooth
+            float saw = (2.0f * phi - 1.0f) - poly_blep(phi, dt);
+            // Band-limited PolyBLEP Variable PWM Pulse
+            float sq = (phi < pw ? 1.0f : -1.0f) + poly_blep(phi, dt)
+                       - poly_blep((phi - pw < 0.0f) ? (phi - pw + 1.0f) : (phi - pw), dt);
+            const float osc = saw + sq_blend * (sq - saw);
+
+            const float w = (i == 0) ? 1.0f : (side_w * 0.68f);
+            const float pan = kSwarmPan[i] * eff_swarm;
+            sw_l += osc * w * (1.0f - 0.5f * std::max(0.0f, pan));
+            sw_r += osc * w * (1.0f + 0.5f * std::min(0.0f, pan));
         }
-        // In West-Coast LPG mode, add rock-solid -1 octave sub-sine anchor!
-        if (topology == 2) {
-            const float sub_s = std::sin(kTwoPi * static_cast<float>(m_sub_phi));
-            core_a = 0.72f * core_a + 0.34f * sub_s;
-        }
-        m_last_core_a = std::abs(core_a) * vactrol;
+        const float sw_norm = 1.0f / (1.0f + 2.72f * side_w);
+        sw_l *= sw_norm;
+        sw_r *= sw_norm;
 
-        // ------------------------------------------------------------------
-        // 4. CORE B: Pitch-Exact Dispersive Waveguide + 3-Mode Resonant KÖRPER
-        // ------------------------------------------------------------------
-        float core_b = 0.0f;
-        if (topology != 2) {
-            const float eff_mat = std::clamp(p_mat + p_chaos * 0.25f * cz, 0.0f, 1.0f);
-            // Loop 1-pole damping coefficient: Wood/Skin (mat=0 -> heavy damping) to Glass (mat=1 -> bright)
-            const float damp_fc = 650.0f * std::pow(26.0f, eff_mat);
-            const float a_lp = std::clamp(1.0f - std::exp(-kTwoPi * std::min(damp_fc, sr * 0.42f) / sr), 0.08f, 0.96f);
-
-            // 2-stage stiffness dispersion allpass (0 = pure harmonic string -> 0.52 = glass/metal plate!)
-            const float ap_c = (eff_mat > 0.35f) ? ((eff_mat - 0.35f) / 0.65f * 0.50f) : 0.0f;
-
-            // Exact loop phase-delay compensation for 0.00-cent tuning across A2..A5!
-            const double w = kTwoPi * f_car / m_sr;
-            const double cos_w = std::cos(w);
-            const double sin_w = std::sin(w);
-            // 1-pole LP phase delay: H(z) = a / (1 - (1-a) z^-1)
-            const double lp_re = 1.0 - (1.0 - static_cast<double>(a_lp)) * cos_w;
-            const double lp_im = (1.0 - static_cast<double>(a_lp)) * sin_w;
-            const double lp_delay = std::atan2(lp_im, lp_re) / std::max(1e-9, w);
-
-            // 2x 1st-order Allpass phase delay: A(z) = (c + z^-1) / (1 + c z^-1)
-            double ap_delay = 0.0;
-            if (ap_c > 1e-4f) {
-                const double c = static_cast<double>(ap_c);
-                const double ph_ap = -std::atan2((1.0 - c * c) * sin_w, 2.0 * c + (1.0 + c * c) * cos_w);
-                ap_delay = 2.0 * (ph_ap / std::max(1e-9, w));
-            }
-
-            const double raw_period = m_sr / f_car;
-            const double delay_smp = std::clamp(raw_period - lp_delay - ap_delay, 2.0, static_cast<double>(kMaxDelayLen - 4));
-
-            // Cubic Hermite fractional-delay read (ultra-clean high-octave precision!)
-            const int d_int = static_cast<int>(std::floor(delay_smp));
-            const float frac = static_cast<float>(delay_smp - static_cast<double>(d_int));
-            const auto rd = [&](int off) noexcept -> float {
-                return m_wg_buf[(m_wg_write - off) & (kMaxDelayLen - 1)];
-            };
-            const float ym1 = rd(d_int - 1);
-            const float y0  = rd(d_int);
-            const float y1  = rd(d_int + 1);
-            const float y2  = rd(d_int + 2);
-            const float c0 = y0;
-            const float c1 = 0.5f * (y1 - ym1);
-            const float c2 = ym1 - 2.5f * y0 + 2.0f * y1 - 0.5f * y2;
-            const float c3 = 0.5f * (y2 - ym1) + 1.5f * (y0 - y1);
-            const float delayed = ((c3 * frac + c2) * frac + c1) * frac + c0;
-
-            // Loop lowpass damping
-            m_wg_lp += a_lp * (delayed - m_wg_lp);
-            float loop_sig = m_wg_lp;
-
-            // 2-stage dispersion allpass (turns string into glassy/metallic body!)
-            if (ap_c > 1e-4f) {
-                const float y_ap1 = ap_c * loop_sig + m_ap1_x - ap_c * m_ap1_y;
-                m_ap1_x = loop_sig; m_ap1_y = y_ap1;
-                const float y_ap2 = ap_c * y_ap1 + m_ap2_x - ap_c * m_ap2_y;
-                m_ap2_x = y_ap1; m_ap2_y = y_ap2;
-                loop_sig = y_ap2;
-            }
-
-            // Pitch-compensated T60 feedback gain (0.14s .. 8.5s), rapid 8ms damp on PANIC
-            const float t60 = m_panic ? 0.015f : (m_gate
-                ? (0.16f * std::pow(55.0f, p_decay))
-                : (0.08f * std::pow(35.0f, p_decay)));
-            const float g_fb = std::clamp(std::pow(0.001f, static_cast<float>(raw_period / (t60 * m_sr))), 0.65f, 0.9988f);
-
-            // Exciter injection:
-            //   - Mode 0 (HYBRID EXCITE): Core A (TZFM + Wavefolder) shoots directly into Waveguide!
-            //   - Mode 1 (DUAL PARALLEL): crisp mallet/noise transient strikes independent physical string!
-            //   - Mode 3 (CHAOS MONOLITH): continuous Helmholtz bowed stick-slip + Core A cross-excitation!
-            float inject = 0.0f;
-            if (topology == 0) {
-                const float strike_g = 0.62f * m_exc_env * (0.35f + 0.65f * m_vel);
-                const float cont_g   = m_gate ? ((0.055f + 0.035f * p_blend) * vactrol) : 0.0f;
-                inject = core_a * (strike_g + cont_g);
-            } else if (topology == 1) {
-                m_rng = m_rng * 1664525u + 1013904223u;
-                const float wn = (static_cast<float>((m_rng >> 8) & 0xFFFFFFu) / 8388608.0f) - 1.0f;
-                inject = (0.55f * wn + 0.45f * core_a) * m_exc_env * m_vel * 0.72f;
-            } else {
-                // Mode 3: Continuous Stribeck Helmholtz stick-slip bow driven by Core A + Chaos!
-                const float bow_v = m_gate ? (0.42f + 0.36f * m_vel) : 0.0f;
-                const float dv = bow_v - loop_sig;
-                const float stick = dv * std::exp(-4.5f * dv * dv);
-                inject = (0.34f * stick + 0.14f * core_a * (0.35f + 0.65f * m_exc_env)) * (m_gate ? 1.0f : 0.0f);
-            }
-
-            // Soft limiter inside loop prevents blowup while preserving natural overtone bloom
-            const float next_wg = std::tanh(loop_sig * g_fb + inject);
-            m_wg_buf[m_wg_write] = next_wg;
-            m_wg_write = (m_wg_write + 1) & (kMaxDelayLen - 1);
-
-            // DC blocker STRICTLY OUTSIDE resonant loop (zero pitch shift!)
-            const float wg_clean = next_wg - m_wg_dc_x + 0.9975f * m_wg_dc_y;
-            m_wg_dc_x = next_wg;
-            m_wg_dc_y = wg_clean;
-
-            // 3-Mode Acoustic Corpus Cavity (wooden chest / steel tank / glass dome tuned to material!)
-            static constexpr float kBodyHz[3] = {148.0f, 392.0f, 940.0f};
-            float body_res = 0.0f;
-            const float mat_shift = 0.78f + 1.15f * eff_mat;
-            for (int k = 0; k < 3; ++k) {
-                const float bf = std::min(kBodyHz[k] * mat_shift, sr * 0.35f);
-                const float bg = std::tan(kPi * bf / sr);
-                const float bk = 0.24f; // Resonant corpus Q ~ 4.2
-                const float ba1 = 1.0f / (1.0f + bg * (bg + bk));
-                const float ba2 = bg * ba1;
-                const float ba3 = bg * ba2;
-                const float bv3 = wg_clean - m_m2[k];
-                const float bv1 = ba1 * m_m1[k] + ba2 * bv3;
-                const float bv2 = m_m2[k] + ba2 * m_m1[k] + ba3 * bv3;
-                m_m1[k] = 2.0f * bv1 - m_m1[k];
-                m_m2[k] = 2.0f * bv2 - m_m2[k];
-                body_res += bv1 * (0.28f - 0.05f * k);
-            }
-            core_b = wg_clean + (0.20f + 0.55f * p_decay) * body_res;
-        }
-        m_last_body = std::abs(core_b);
-
-        // ------------------------------------------------------------------
-        // 5. Combine Core A & Core B per Topology + P10 CORE_BLEND
-        // ------------------------------------------------------------------
-        float pre_flt = 0.0f;
-        if (topology == 0) {
-            // Hybrid Excite: 0% = direct Core A -> 100% = pure Core A-excited KÖRPER waveguide!
-            pre_flt = (1.0f - p_blend) * core_a * vactrol + p_blend * core_b * (0.35f + 0.65f * vactrol);
-        } else if (topology == 1) {
-            // Dual Parallel: both Core A & Core B layered boldly!
-            const float a_w = std::cos(p_blend * kPi * 0.5f);
-            const float b_w = std::sin(p_blend * kPi * 0.5f);
-            pre_flt = a_w * core_a * vactrol + b_w * core_b * (0.45f + 0.55f * vactrol);
-        } else if (topology == 2) {
-            // West-Coast LPG: pure Core A + extra Buchla fold intensity from P10
-            const float extra = 1.0f + p_blend * 1.4f;
-            pre_flt = std::tanh(core_a * extra) * vactrol;
+        // Hard-Sync Screamer Slave Oscillator (P7 SYNC / FOLD + Envelope + Mod Wheel + Chaos X!)
+        const float sync_amt = std::clamp(p_sync + mod_wheel * 0.40f + aftertouch * 0.30f + p_chaos * 0.32f * cx, 0.0f, 1.35f);
+        const float sync_ratio = 1.0f + sync_amt * (1.8f + 5.2f * m_flt_env);
+        const float dt_sync = static_cast<float>(std::min(0.46, (f0 * static_cast<double>(sync_ratio)) * m_inv_sr));
+        if (master_wrapped) {
+            m_sync_phi = m_sw_phi[0] * sync_ratio; // Sub-sample phase reset eliminates sync jitter!
+            m_sync_phi -= std::floor(m_sync_phi);
         } else {
-            // Chaos Monolith: rich blend of cross-FM + continuous bowed corpus
-            pre_flt = (1.0f - p_blend * 0.72f) * core_a * vactrol + (0.35f + 0.65f * p_blend) * core_b;
+            m_sync_phi += dt_sync;
+            if (m_sync_phi >= 1.0f) m_sync_phi -= 1.0f;
+        }
+        const float sync_osc = (2.0f * m_sync_phi - 1.0f) - poly_blep(m_sync_phi, dt_sync);
+
+        // Blend Hard-Sync + Analog Wavefold grit cleanly into stereo Swarm
+        const float sync_mix = std::clamp(p_sync * (topology == 2 ? 0.85f : 0.62f), 0.0f, 0.85f);
+        float ca_l = (1.0f - sync_mix * 0.55f) * sw_l + sync_mix * sync_osc;
+        float ca_r = (1.0f - sync_mix * 0.55f) * sw_r + sync_mix * sync_osc;
+
+        if (p_sync > 0.25f) {
+            const float fw = (p_sync - 0.25f) / 0.75f;
+            const float fg = 1.0f + fw * (topology == 2 ? 3.8f : 2.2f);
+            ca_l = (1.0f - 0.55f * fw) * ca_l + 0.55f * fw * std::sin(ca_l * fg);
+            ca_r = (1.0f - 0.55f * fw) * ca_r + 0.55f * fw * std::sin(ca_r * fg);
+        }
+
+        // Rock-solid Analog Sub-Octave Anchor (-1 octave sine + warm triangle!)
+        const float dt_sub = static_cast<float>(std::min(0.45, (f0 * 0.5) * m_inv_sr));
+        m_sub_phi += dt_sub;
+        if (m_sub_phi >= 1.0f) m_sub_phi -= 1.0f;
+        const float sub_wave = 0.75f * std::sin(kTwoPi * m_sub_phi) + 0.25f * ((m_sub_phi < 0.5f) ? (4.0f * m_sub_phi - 1.0f) : (3.0f - 4.0f * m_sub_phi));
+        const float sub_lvl = (topology == 1 || topology == 2) ? (0.42f + 0.22f * (1.0f - p_morph)) : (0.28f * (1.0f - p_morph * 0.6f));
+        ca_l += sub_wave * sub_lvl;
+        ca_r += sub_wave * sub_lvl;
+
+        const float ca_mono = 0.5f * (ca_l + ca_r);
+        m_last_core_a = std::min(1.0f, std::abs(ca_mono) * vactrol);
+
+        // ------------------------------------------------------------------
+        // 4. CORE B: 8-Mode Physical KÖRPER Resonator Bank!
+        //    Morphs smoothly across 4 real Berlin physical acoustic bodies:
+        //      0.00 = WOOD CHEST | 0.33 = CONCRETE BUNKER |
+        //      0.66 = TENSIONED STEEL PLATE | 1.00 = DARK CHOIR FORMANTS!
+        // ------------------------------------------------------------------
+        // Pitch-tracked modal ratio tables for Wood, Concrete, Steel
+        static constexpr float kWoodRat[kCorpusModes]     = {1.00f, 1.58f, 2.24f, 2.92f, 3.65f, 4.48f, 5.32f, 6.20f};
+        static constexpr float kConcreteRat[kCorpusModes] = {1.00f, 1.31f, 1.79f, 2.17f, 2.83f, 3.41f, 4.19f, 5.13f};
+        static constexpr float kSteelRat[kCorpusModes]    = {1.00f, 1.49f, 2.09f, 2.81f, 3.74f, 4.92f, 6.28f, 7.85f};
+        // Dark Choir Formant frequencies (fixed vocal-tract formants: sub-chest + O/U/A/E choir!)
+        static constexpr float kChoirHz[kCorpusModes]     = {138.0f, 275.0f, 590.0f, 920.0f, 1480.0f, 2380.0f, 2950.0f, 3650.0f};
+        static constexpr float kModeGain[kCorpusModes]    = {0.42f, 0.36f, 0.30f, 0.25f, 0.20f, 0.17f, 0.14f, 0.11f};
+
+        const float eff_mat = std::clamp(p_mat + p_chaos * 0.22f * cz, 0.0f, 1.0f);
+        const float body_q  = m_panic ? 1.5f : (3.2f * std::pow(10.5f, p_ring)); // Q: 3.2 (cabinet) .. 33.6 (cathedral steel/choir!)
+        const float body_k  = 1.0f / body_q;
+        // Compensate bandpass RMS smoothly as Q increases so resonance stays loud without clipping
+        const float q_comp  = 0.55f + 0.45f * std::sqrt(body_q / 6.0f);
+
+        // Excite physical corpus by gated Core A signal (stops cleanly on note-off!)
+        const float exc_in = ca_mono * vactrol * (m_panic ? 0.0f : 0.85f);
+
+        float cb_l = 0.0f, cb_r = 0.0f;
+        const float mat3 = eff_mat * 3.0f; // 0..1 Wood->Concrete, 1..2 Concrete->Steel, 2..3 Steel->Choir!
+        const float f_base = static_cast<float>(f0);
+
+        for (int m = 0; m < kCorpusModes; ++m) {
+            float mf = f_base;
+            if (mat3 < 1.0f) {
+                mf = f_base * (kWoodRat[m] + mat3 * (kConcreteRat[m] - kWoodRat[m]));
+            } else if (mat3 < 2.0f) {
+                const float u = mat3 - 1.0f;
+                mf = f_base * (kConcreteRat[m] + u * (kSteelRat[m] - kConcreteRat[m]));
+            } else {
+                const float u = mat3 - 2.0f;
+                const float f_steel = f_base * kSteelRat[m];
+                // Subtle vocal formant shift with note pitch (30% key-tracking) so chords sing naturally!
+                const float f_choir = kChoirHz[m] * std::pow(f_base / 146.83f, 0.28f);
+                mf = f_steel + u * (f_choir - f_steel);
+            }
+            mf = std::clamp(mf, 45.0f, sr * 0.41f);
+
+            const float g  = std::tan(kPi * mf / sr);
+            const float a1 = 1.0f / (1.0f + g * (g + body_k));
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+            const float v3 = exc_in - m_m2[m];
+            const float v1 = a1 * m_m1[m] + a2 * v3;
+            const float v2 = m_m2[m] + a2 * m_m1[m] + a3 * v3;
+            m_m1[m] = 2.0f * v1 - m_m1[m];
+            m_m2[m] = 2.0f * v2 - m_m2[m];
+
+            // Bandpass output = v1 * body_k * q_comp (odd/even stereo corpus spread!)
+            const float mode_out = v1 * body_k * q_comp * kModeGain[m];
+            if ((m & 1) == 0) {
+                cb_l += mode_out * 1.18f;
+                cb_r += mode_out * 0.72f;
+            } else {
+                cb_l += mode_out * 0.72f;
+                cb_r += mode_out * 1.18f;
+            }
+        }
+        cb_l = std::tanh(cb_l * 1.45f);
+        cb_r = std::tanh(cb_r * 1.45f);
+        m_last_body = std::min(1.0f, 0.5f * (std::abs(cb_l) + std::abs(cb_r)));
+
+        // ------------------------------------------------------------------
+        // 5. Topology Signal Routing (Core A <-> Physical KÖRPER Bank)
+        // ------------------------------------------------------------------
+        float flt_in_l = 0.0f, flt_in_r = 0.0f;
+        if (topology == 0) {
+            // 01 CORPUS EXCITE: Swarm morphs cleanly into massive 8-Mode Physical Body!
+            const float dry_w = (1.0f - p_cmix * 0.85f) * vactrol;
+            const float wet_w = (0.20f + 1.15f * p_cmix);
+            flt_in_l = ca_l * dry_w + cb_l * wet_w;
+            flt_in_r = ca_r * dry_w + cb_r * wet_w;
+        } else if (topology == 1) {
+            // 02 REESE / SWARM: Full-throttle Berghain Analog Swarm + Parallel Corpus Halo!
+            flt_in_l = ca_l * vactrol * 1.05f + cb_l * p_cmix * 0.85f;
+            flt_in_r = ca_r * vactrol * 1.05f + cb_r * p_cmix * 0.85f;
+        } else if (topology == 2) {
+            // 03 ACID / LPG: Screaming Hard-Sync + Wavefolder slammed into Vactrol LPG Ladder!
+            const float hot = 1.0f + p_cmix * 1.6f;
+            flt_in_l = std::tanh(ca_l * hot) * vactrol + cb_l * p_cmix * 0.35f;
+            flt_in_r = std::tanh(ca_r * hot) * vactrol + cb_r * p_cmix * 0.35f;
+        } else {
+            // 04 CHAOS MONOLITH: Saturated Swarm + Dense Resonant Industrial Corpus!
+            flt_in_l = std::tanh((ca_l * (0.65f * vactrol) + cb_l * (0.45f + 0.95f * p_cmix)) * 1.35f);
+            flt_in_r = std::tanh((ca_r * (0.65f * vactrol) + cb_r * (0.45f + 0.95f * p_cmix)) * 1.35f);
         }
 
         // ------------------------------------------------------------------
-        // 6. Per-Voice Polyphonic Tustin Nonlinear Liquid-ODE / Vactrol LPG!
+        // 6. Per-Voice 4-Pole (24 dB/oct) Saturating Liquid-ODE Transistor Ladder!
+        //    (Zero-delay feedback + tanh inside every pole + bass compensation!)
         // ------------------------------------------------------------------
-        // Cutoff swept by P8 ODE_CUTOFF + CdS Vactrol optical envelope + Lorenz Chaos Y + key tracking!
-        const float env_mod = (topology == 2) ? (vactrol * 0.78f) : (vactrol * 0.42f);
-        const float cut_norm = std::clamp(p_cut * 0.76f + env_mod * (0.28f + 0.55f * p_cut)
-                                          + p_chaos * 0.28f * cy + aftertouch * 0.25f, 0.0f, 1.0f);
-        const float key_tr = std::pow(static_cast<float>(f_car) / 261.63f, 0.48f);
-        const float fc = std::clamp(cutoff_param_to_hz(cut_norm) * (0.62f + 0.38f * key_tr),
-                                    45.0f, static_cast<float>(m_sr * 0.42));
+        const float env_amt = (topology == 2) ? (0.72f * vactrol + 0.30f * m_flt_env) : (0.34f * vactrol + 0.24f * m_flt_env);
+        const float cut_u = std::clamp(p_cut * 0.78f + env_amt * (0.24f + 0.56f * p_cut)
+                                       + p_chaos * 0.30f * cy + aftertouch * 0.25f, 0.0f, 1.0f);
+        const float key_tr = std::pow(f_base / 146.83f, 0.45f);
+        const float fc = std::clamp(cutoff_param_to_hz(cut_u) * (0.65f + 0.35f * key_tr), 36.0f, sr * 0.41f);
 
-        // Nonlinear ODE saturation & resonant Q driven by P11 ODE_DRIVE
-        const float drv_in = 1.0f + p_drive * 2.8f;
-        const float x_ode = std::tanh(pre_flt * drv_in) / std::tanh(drv_in);
-        const float q_val = 0.68f + p_drive * p_drive * 5.8f; // Smooth warm to singing self-osc!
-        const float k_ode = 1.0f / q_val;
-        const float g_ode = std::tan(kPi * fc / sr);
-        const float a1 = 1.0f / (1.0f + g_ode * (g_ode + k_ode));
-        const float a2 = g_ode * a1;
-        const float a3 = g_ode * a2;
+        const float g_f = std::tan(kPi * fc / sr);
+        const float G   = g_f / (1.0f + g_f);
+        const float G2  = G * G;
+        const float G3  = G2 * G;
+        const float G4  = G2 * G2;
 
-        const float v3 = x_ode - m_ode_ic2;
-        const float v1 = a1 * m_ode_ic1 + a2 * v3;
-        const float v2 = m_ode_ic2 + a2 * m_ode_ic1 + a3 * v3;
-        // Nonlinear saturating integrator state (gives genuine analog Liquid-ODE liquid squish!)
-        const float sat = 1.0f + p_drive * 1.15f;
-        m_ode_ic1 = std::tanh((2.0f * v1 - m_ode_ic1) * sat) / sat;
-        m_ode_ic2 = std::tanh((2.0f * v2 - m_ode_ic2) * sat) / sat;
+        // Resonance k_res: 0 .. 3.72 (musically self-oscillating near 3.72, never diverges!)
+        const float k_res = p_drive * p_drive * (topology == 2 ? 3.68f : 3.45f);
+        const float drv   = 1.0f + p_drive * 2.6f;
+        const float bass_comp = 1.0f + 0.42f * k_res; // Preserves thunderous Berlin sub-bass at high Resonance!
 
-        // Subtle LPG VCA coupling in West-Coast mode makes notes ring like physical Buchla 292!
-        const float lpg_vca = (topology == 2) ? (0.12f + 0.88f * vactrol) : 1.0f;
-        const float voice_out = v2 * lpg_vca * (0.34f + 0.66f * m_vel) * 0.44f;
-        m_last_lpg = std::abs(voice_out);
+        auto process_ladder_4p = [&](float x, float s[4]) noexcept -> float {
+            const float xin = std::tanh(x * drv) * (bass_comp / std::tanh(drv));
+            const float S = G3 * s[0] + G2 * s[1] + G * s[2] + s[3];
+            const float u = (xin - k_res * S) / (1.0f + k_res * G4);
+            float y = std::tanh(u); // Transistor input core nonlinearity!
+            for (int st = 0; st < 4; ++st) {
+                const float v = (y - s[st]) * G;
+                y = v + s[st];
+                s[st] = std::tanh(y + v); // Saturating Liquid-ODE pole integrator!
+            }
+            return y;
+        };
 
-        // Equal-power stereo pan + subtle Lorenz Z spatial animation
-        const float pan = std::clamp(m_pan + p_chaos * 0.35f * cz, -1.0f, 1.0f);
+        const float yl = process_ladder_4p(flt_in_l, m_lad_l);
+        const float yr = process_ladder_4p(flt_in_r, m_lad_r);
+
+        // Vactrol VCA coupling (in Acid/LPG mode makes notes bounce optically!)
+        const float vca = (topology == 2) ? (0.10f + 0.90f * vactrol) : 1.0f;
+        const float gain = vca * (0.36f + 0.64f * m_vel) * 0.46f;
+        m_last_lpg = std::min(1.0f, 0.5f * (std::abs(yl) + std::abs(yr)) * vca);
+
+        // Stereo voice positioning + Lorenz Z drift
+        const float pan = std::clamp(m_pan + p_chaos * 0.30f * cz, -1.0f, 1.0f);
         const float ang = (pan + 1.0f) * (kPi * 0.25f);
-        out_l = voice_out * std::cos(ang) * 1.41421356f;
-        out_r = voice_out * std::sin(ang) * 1.41421356f;
+        const float gl = std::cos(ang) * 1.41421356f * gain;
+        const float gr = std::sin(ang) * 1.41421356f * gain;
+
+        out_l = yl * gl;
+        out_r = yr * gr;
     }
 
 private:
@@ -624,35 +601,30 @@ private:
     int32_t m_note_id{-1};
     uint64_t m_age{0};
     float m_vel{0.8f}, m_pan{0.0f};
-    double m_target_hz{261.63}, m_cur_hz{261.63}, m_detune_ratio{1.0};
-    uint32_t m_rng{0x12345678u};
+    double m_target_hz{146.83}, m_cur_hz{146.83}, m_detune_ratio{1.0};
 
-    // Core A state
-    double m_car_phi{0.0}, m_mod1_phi{0.0}, m_mod2_phi{0.0}, m_sub_phi{0.0};
-    float m_mod_prev1{0.0f}, m_mod_prev2{0.0f}, m_mod2_prev{0.0f};
-    float m_tz_dc_x{0.0f}, m_tz_dc_y{0.0f};
+    // Core A Analog Swarm + Hard-Sync + Sub
+    float m_sw_phi[5]{};
+    float m_sync_phi{0.0f}, m_sub_phi{0.0f};
 
-    // Core B waveguide + modal body state
-    float m_wg_buf[kMaxDelayLen]{};
-    int m_wg_write{0};
-    float m_wg_lp{0.0f};
-    float m_ap1_x{0.0f}, m_ap1_y{0.0f}, m_ap2_x{0.0f}, m_ap2_y{0.0f};
-    float m_wg_dc_x{0.0f}, m_wg_dc_y{0.0f};
-    float m_m1[3]{}, m_m2[3]{};
+    // Core B 8-Mode Physical Corpus Resonators
+    float m_m1[kCorpusModes]{}, m_m2[kCorpusModes]{};
 
-    // Envelopes & Liquid ODE filter state
+    // Per-voice 4-Pole 24dB/oct Saturating Liquid-ODE Ladder (stereo!)
+    float m_lad_l[4]{}, m_lad_r[4]{};
+
+    // Envelopes
     EnvStage m_amp_stage{EnvStage::Idle};
-    float m_amp_env{0.0f}, m_vac_fast{0.0f}, m_vac_slow{0.0f}, m_exc_env{0.0f};
-    float m_ode_ic1{0.0f}, m_ode_ic2{0.0f};
+    float m_amp_env{0.0f}, m_vac_fast{0.0f}, m_vac_slow{0.0f}, m_flt_env{0.0f};
     float m_last_core_a{0.0f}, m_last_body{0.0f}, m_last_lpg{0.0f};
 };
 
 // ============================================================================
-// Built-In Berlin Stage: Stereo RESONANZ Reverse-Grain Cloud + ZERFALL Tape
+// Built-In Berlin Warehouse Stage: Stereo BBD Ensemble Chorus + Diffusion + Tape
 // ============================================================================
-class BerlinMasterStage {
+class BerlinWarehouseStage {
 public:
-    static constexpr int kBufMask = 32767; // 32768 samples (~682 ms @ 48 kHz)
+    static constexpr int kBufMask = 32767;
 
     void set_sample_rate(double sr) noexcept {
         m_sr = (sr > 1000.0 && std::isfinite(sr)) ? sr : 48000.0;
@@ -662,8 +634,7 @@ public:
         std::memset(m_buf_l, 0, sizeof(m_buf_l));
         std::memset(m_buf_r, 0, sizeof(m_buf_r));
         m_w = 0;
-        m_g_phase = 0.0f;
-        m_wow_phi = 0.0f;
+        m_ch_phi = 0.0f;
         m_lp_l = m_lp_r = 0.0f;
     }
 
@@ -673,60 +644,46 @@ public:
         m_buf_l[m_w] = in_l;
         m_buf_r[m_w] = in_r;
 
-        // 1. Stereo ZERFALL Analog Tape Wow/Flutter Modulation Delay
-        m_wow_phi += kTwoPi * 0.62f / static_cast<float>(m_sr);
-        if (m_wow_phi >= kTwoPi) m_wow_phi -= kTwoPi;
-        const float wow_l = 12.0f + amt * 28.0f * (0.5f + 0.5f * std::sin(m_wow_phi));
-        const float wow_r = 16.0f + amt * 31.0f * (0.5f + 0.5f * std::cos(m_wow_phi * 1.13f));
+        // 1. Lush Stereo BBD Ensemble Chorus (classic Juno/Dimension-D analog width!)
+        m_ch_phi += kTwoPi * 0.48f / static_cast<float>(m_sr);
+        if (m_ch_phi >= kTwoPi) m_ch_phi -= kTwoPi;
+        const float lfo1 = std::sin(m_ch_phi);
+        const float lfo2 = std::sin(m_ch_phi * 1.37f + 2.094f);
+        const float sr_ms = static_cast<float>(m_sr) * 0.001f;
 
-        auto read_lin = [&](const float *buf, float delay) noexcept -> float {
-            const float rpos = static_cast<float>(m_w) - delay;
-            const int i0 = static_cast<int>(std::floor(rpos));
-            const float f = rpos - static_cast<float>(i0);
-            const float s0 = buf[i0 & kBufMask];
-            const float s1 = buf[(i0 + 1) & kBufMask];
-            return s0 + f * (s1 - s0);
+        auto rd = [&](const float *buf, float d_smp) noexcept -> float {
+            const float rp = static_cast<float>(m_w) - d_smp;
+            const int i0 = static_cast<int>(std::floor(rp));
+            const float f = rp - static_cast<float>(i0);
+            return buf[i0 & kBufMask] + f * (buf[(i0 + 1) & kBufMask] - buf[i0 & kBufMask]);
         };
 
-        const float tape_l = read_lin(m_buf_l, wow_l);
-        const float tape_r = read_lin(m_buf_r, wow_r);
+        const float ch_l = 0.5f * (rd(m_buf_l, (8.5f + 3.2f * lfo1) * sr_ms) + rd(m_buf_r, (13.0f - 2.8f * lfo2) * sr_ms));
+        const float ch_r = 0.5f * (rd(m_buf_r, (9.2f - 3.2f * lfo1) * sr_ms) + rd(m_buf_l, (14.1f + 2.8f * lfo2) * sr_ms));
 
-        // 2. Stereo RESONANZ Dual-Overlap Reverse-Grain Atmospheric Cloud
-        const float grain_len = static_cast<float>(std::min(14000.0, m_sr * 0.24));
-        m_g_phase += 1.0f / grain_len;
-        if (m_g_phase >= 1.0f) m_g_phase -= 1.0f;
+        // 2. Cavernous Berlin Concrete Warehouse Diffusion Taps (prime-ratio stereo slap/wash)
+        const float diff_l = 0.34f * rd(m_buf_r, 47.0f * sr_ms) + 0.28f * rd(m_buf_l, 89.0f * sr_ms) + 0.22f * rd(m_buf_r, 151.0f * sr_ms);
+        const float diff_r = 0.34f * rd(m_buf_l, 53.0f * sr_ms) + 0.28f * rd(m_buf_r, 97.0f * sr_ms) + 0.22f * rd(m_buf_l, 163.0f * sr_ms);
 
-        const float p0 = m_g_phase;
-        const float p1 = (m_g_phase + 0.5f >= 1.0f) ? (m_g_phase - 0.5f) : (m_g_phase + 0.5f);
-        const float w0 = 0.5f - 0.5f * std::cos(kTwoPi * p0);
-        const float w1 = 0.5f - 0.5f * std::cos(kTwoPi * p1);
+        const float c_lp = 1.0f - std::exp(-kTwoPi * 3600.0f / static_cast<float>(m_sr));
+        m_lp_l += c_lp * (diff_l - m_lp_l);
+        m_lp_r += c_lp * (diff_r - m_lp_r);
 
-        // Reverse playback tap sweeps backwards across grain buffer!
-        const float d0 = 400.0f + (1.0f - p0) * grain_len;
-        const float d1 = 400.0f + (1.0f - p1) * grain_len;
-        // Cross-channel stereo ping-pong for wide Berlin cathedral depth
-        const float gr_l = w0 * read_lin(m_buf_r, d0) + w1 * read_lin(m_buf_r, d1);
-        const float gr_r = w0 * read_lin(m_buf_l, d0 * 1.07f) + w1 * read_lin(m_buf_l, d1 * 1.07f);
-
-        // Warm 4.2 kHz tape HF damp on grain cloud so it sits lushly behind dry notes
-        const float c_lp = 1.0f - std::exp(-kTwoPi * 4200.0f / static_cast<float>(m_sr));
-        m_lp_l += c_lp * (gr_l - m_lp_l);
-        m_lp_r += c_lp * (gr_r - m_lp_r);
-
-        // Mild feedback into delay buffer creates evolving cavernous space at high STAGE
-        const float fb = amt * 0.24f;
+        // Controlled cross-feedback builds dark Berlin warehouse reverb tail
+        const float fb = amt * 0.32f;
         m_buf_l[m_w] = std::tanh(in_l + m_lp_r * fb);
         m_buf_r[m_w] = std::tanh(in_r + m_lp_l * fb);
         m_w = (m_w + 1) & kBufMask;
 
-        const float cloud_mix = amt * amt * 0.42f;
-        const float dry_l = (amt > 0.01f) ? (in_l + amt * 0.45f * (tape_l - in_l)) : in_l;
-        const float dry_r = (amt > 0.01f) ? (in_r + amt * 0.45f * (tape_r - in_r)) : in_r;
+        const float chorus_w = amt * 0.42f;
+        const float space_w  = amt * amt * 0.55f;
+        const float mix_l = in_l * (1.0f - chorus_w * 0.35f) + ch_l * chorus_w + m_lp_l * space_w;
+        const float mix_r = in_r * (1.0f - chorus_w * 0.35f) + ch_r * chorus_w + m_lp_r * space_w;
 
-        // Berlin analog tape warmth saturation
-        const float sat = 1.0f + amt * 0.85f;
-        out_l = std::tanh((dry_l + cloud_mix * m_lp_l) * sat) / std::tanh(sat);
-        out_r = std::tanh((dry_r + cloud_mix * m_lp_r) * sat) / std::tanh(sat);
+        // ZERFALL Berlin Analog Tape Console Warmth
+        const float sat = 1.0f + amt * 0.95f;
+        out_l = std::tanh(mix_l * sat) / std::tanh(sat);
+        out_r = std::tanh(mix_r * sat) / std::tanh(sat);
     }
 
 private:
@@ -734,12 +691,11 @@ private:
     float m_buf_l[32768]{};
     float m_buf_r[32768]{};
     int m_w{0};
-    float m_g_phase{0.0f}, m_wow_phi{0.0f};
-    float m_lp_l{0.0f}, m_lp_r{0.0f};
+    float m_ch_phi{0.0f}, m_lp_l{0.0f}, m_lp_r{0.0f};
 };
 
 // ============================================================================
-// AethelKoerperDsp — Flagship 8-Voice Hybrid Berlin Synthesizer Engine
+// AethelKoerperDsp — Flagship 8-Voice Berlin Analog/Physical Hybrid Monster
 // ============================================================================
 class AethelKoerperDsp {
 public:
@@ -754,18 +710,15 @@ public:
         m_lorenz.reset();
         m_stage.reset();
         m_age_counter = 0;
-        m_pitch_bend_st = 0.0f;
-        m_mod_wheel = 0.0f;
-        m_aftertouch = 0.0f;
+        m_pitch_bend_st = m_mod_wheel = m_aftertouch = 0.0f;
         m_sustain_pedal = false;
         m_test_release_smp = 0;
         m_dc_xl = m_dc_yl = m_dc_xr = m_dc_yr = 0.0f;
         m_meter_l = m_meter_r = 0.0f;
         m_e_core_a = m_e_body = m_e_lpg = 0.0f;
-        m_scope_pos = m_scope_holdoff = m_scope_wait = 0;
+        m_scope_pos = m_scope_sub = m_scope_holdoff = m_scope_wait = m_chaos_accum = 0;
         m_scope_prev = 0.0f;
         m_scope_capturing = m_scope_ready = false;
-        m_chaos_accum = 0;
         std::memset(m_scope_buf, 0, sizeof(m_scope_buf));
     }
 
@@ -786,7 +739,7 @@ public:
 
     void note_on(int midi_key, float velocity, int32_t note_id, VoiceAllocMode alloc) noexcept {
         const int key = std::clamp(midi_key, 12, 115);
-        const float vel = std::clamp(velocity, 0.06f, 1.0f);
+        const float vel = std::clamp(velocity, 0.08f, 1.0f);
 
         if (alloc == VoiceAllocMode::Mono) {
             const bool legato = m_voices[0].active() && m_voices[0].gate();
@@ -798,16 +751,16 @@ public:
         if (alloc == VoiceAllocMode::Uni2) {
             const int v0 = alloc_voice();
             const uint64_t age0 = ++m_age_counter;
-            m_voices[v0].note_on(key, vel, note_id, -8.5f, -0.80f, age0, false, static_cast<uint32_t>(age0));
+            m_voices[v0].note_on(key, vel, note_id, -9.0f, -0.78f, age0, false, static_cast<uint32_t>(age0));
             const int v1 = alloc_voice();
             const uint64_t age1 = ++m_age_counter;
-            m_voices[v1].note_on(key, vel, note_id, +8.5f, +0.80f, age1, false, static_cast<uint32_t>(age1 + 11u));
+            m_voices[v1].note_on(key, vel, note_id, +9.0f, +0.78f, age1, false, static_cast<uint32_t>(age1 + 11u));
             return;
         }
 
         const int vi = alloc_voice();
         const uint64_t age = ++m_age_counter;
-        static constexpr float kPans[8] = {-0.58f, +0.58f, -0.24f, +0.24f, -0.78f, +0.78f, -0.10f, +0.10f};
+        static constexpr float kPans[8] = {-0.45f, +0.45f, -0.18f, +0.18f, -0.68f, +0.68f, -0.08f, +0.08f};
         m_voices[vi].note_on(key, vel, note_id, 0.0f, kPans[vi & 7], age, false, static_cast<uint32_t>(age + vi * 17));
     }
 
@@ -822,14 +775,14 @@ public:
         }
     }
 
-    // Dark Berlin Dmin9 + Sub Fifth audition chord!
+    // Massive Dark Berlin Dmin9 + Sub Fifth audition chord!
     void trigger_test_chord() noexcept {
         all_notes_off();
-        static constexpr int kChord[4] = {38, 50, 57, 60}; // D2, D3, A3, C4
+        static constexpr int kChord[4] = {38, 45, 50, 53}; // D2, A2, D3, F3 (massive dark Berghain chord!)
         for (int i = 0; i < 4; ++i) {
-            note_on(kChord[i], 0.84f - 0.05f * i, -1, VoiceAllocMode::Poly8);
+            note_on(kChord[i], 0.86f - 0.04f * i, -1, VoiceAllocMode::Poly8);
         }
-        m_test_release_smp = static_cast<int>(m_sr * 0.72);
+        m_test_release_smp = static_cast<int>(m_sr * 0.78);
     }
 
     [[nodiscard]] int active_voice_count() const noexcept {
@@ -851,7 +804,6 @@ public:
         const float cy = m_lorenz.ny();
         const float cz = m_lorenz.nz();
 
-        // Push butterfly phase-portrait point at ~60 Hz
         const int chaos_hop = std::max(256, static_cast<int>(m_sr / 60.0));
         if (++m_chaos_accum >= chaos_hop) {
             m_chaos_accum = 0;
@@ -882,11 +834,11 @@ public:
         m_e_body   = std::max(cb, m_e_body   * 0.9992f);
         m_e_lpg    = std::max(cl, m_e_lpg    * 0.9992f);
 
-        // 3. Built-in Berlin Stage (RESONANZ Reverse-Grain + ZERFALL Tape)
+        // 3. Built-in Berlin Warehouse Stage (BBD Chorus + Concrete Diffusion + Tape)
         float st_l = sum_l, st_r = sum_r;
         m_stage.process_sample(sum_l, sum_r, p[pid_BERLIN_STAGE], st_l, st_r);
 
-        // Master 15 Hz DC blocker + headroom guard
+        // Master 15 Hz DC blocker + headroom limiter
         const float dc_a = 0.998f;
         const float bl = st_l - m_dc_xl + dc_a * m_dc_yl; m_dc_xl = st_l; m_dc_yl = bl;
         const float br = st_r - m_dc_xr + dc_a * m_dc_yr; m_dc_xr = st_r; m_dc_yr = br;
@@ -894,7 +846,7 @@ public:
         out_l = std::isfinite(bl) ? std::clamp(bl, -0.98f, 0.98f) : 0.0f;
         out_r = std::isfinite(br) ? std::clamp(br, -0.98f, 0.98f) : 0.0f;
 
-        // 4. Phase-locked 4x-decimated oscilloscope capture (128 pts = 512 samples = 10.6 ms -> full bass/chord cycles!)
+        // 4. Phase-locked 4x-decimated oscilloscope capture (512 samples = 10.6 ms)
         const float mono = 0.5f * (out_l + out_r);
         if (!m_scope_capturing) {
             if (m_scope_holdoff > 0) --m_scope_holdoff;
@@ -926,7 +878,7 @@ public:
         tel.out_r_peak.store(m_meter_r, std::memory_order_relaxed);
         tel.env_core_a.store(std::clamp(m_e_core_a, 0.0f, 1.0f), std::memory_order_relaxed);
         tel.env_body.store(std::clamp(m_e_body, 0.0f, 1.0f), std::memory_order_relaxed);
-        tel.env_lpg.store(std::clamp(m_e_lpg * 2.2f, 0.0f, 1.0f), std::memory_order_relaxed);
+        tel.env_lpg.store(std::clamp(m_e_lpg * 1.8f, 0.0f, 1.0f), std::memory_order_relaxed);
         tel.chaos_x_live.store(m_lorenz.nx(), std::memory_order_relaxed);
         tel.chaos_y_live.store(m_lorenz.ny(), std::memory_order_relaxed);
         tel.chaos_z_live.store(m_lorenz.nz(), std::memory_order_relaxed);
@@ -968,7 +920,7 @@ private:
     double m_sr{48000.0};
     KoerperVoice m_voices[kMaxVoices]{};
     LorenzAttractor m_lorenz{};
-    BerlinMasterStage m_stage{};
+    BerlinWarehouseStage m_stage{};
 
     uint64_t m_age_counter{0};
     float m_pitch_bend_st{0.0f}, m_mod_wheel{0.0f}, m_aftertouch{0.0f};
