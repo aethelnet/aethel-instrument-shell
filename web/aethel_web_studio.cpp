@@ -1,0 +1,451 @@
+// ============================================================================
+// Aethel Audio (Berlin) — All-10-Plugins Real-Time C++20 WebAssembly Studio
+// Compiles our exact native DAW DSP headers (S01..S03 + P01..P07) directly to
+// WebAssembly with ZERO heap allocations in the audio render loop.
+// ============================================================================
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#define AETHEL_EXPORT extern "C" EMSCRIPTEN_KEEPALIVE
+#else
+#define AETHEL_EXPORT extern "C"
+#endif
+
+#include "plugins/aethel_koerper/aethel_koerper_dsp.hpp"
+#include "plugins/aethel_glassfm/aethel_glassfm_dsp.hpp"
+#include "plugins/aethel_karplus/aethel_karplus_dsp.hpp"
+#include "plugins/aethel_prep/aethel_prep_dsp.hpp"
+#include "plugins/aethel_transient/aethel_transient_dsp.hpp"
+#include "plugins/aethel_ode_comp/aethel_ode_comp_dsp.hpp"
+#include "plugins/aethel_zerfall/aethel_zerfall_dsp.hpp"
+#include "plugins/aethel_resonanz/aethel_resonanz_dsp.hpp"
+#include "plugins/aethel_liquid_ode/aethel_liquid_ode_dsp.hpp"
+#include "plugins/aethel_meter/aethel_meter_dsp.hpp"
+
+namespace {
+
+static constexpr int kMaxBlock = 512;
+static constexpr float kTwoPi = 6.28318530717958647692f;
+
+// ============================================================================
+// Built-In 128 BPM Berlin Club Drum + Sub Groove Generator
+// Designed so P05 PREP, P07 TRANSIENT, P06 ODE COMP, P03 ZERFALL, P02 RESONANZ
+// and P01 Liquid ODE can be auditioned on punchy real-world drums + 50 Hz sub!
+// ============================================================================
+class BerlinDrumLoop {
+public:
+    void reset(double sr) noexcept {
+        m_sr = sr > 1000.0 ? sr : 48000.0;
+        m_step = 0;
+        m_step_smp = 0;
+        m_kick_env = m_kick_phi = m_kick_pitch_env = 0.0f;
+        m_snare_env = m_snare_phi = m_hat_env = 0.0f;
+        m_sub_env = m_sub_phi = 0.0f;
+        m_sub_hz = 73.42f;
+        m_sub_lp = m_hat_hp = 0.0f;
+        m_rng = 0x13579BDFu;
+    }
+
+    inline void process_sample(float &out_l, float &out_r) noexcept {
+        const double sr = m_sr;
+        const int sp16 = static_cast<int>(sr * 60.0 / (128.0 * 4.0)); // 16th note @ 128 BPM
+        if (m_step_smp <= 0) {
+            const int s = m_step & 15;
+            // 4-on-the-floor kick + Berlin ghost kick on step 14
+            if ((s & 3) == 0 || s == 14) {
+                m_kick_env = (s == 14) ? 0.65f : 1.0f;
+                m_kick_pitch_env = 1.0f;
+                m_kick_phi = 0.0f;
+            }
+            // Snare / warehouse clap on 4 and 12
+            if (s == 4 || s == 12) {
+                m_snare_env = 0.92f;
+                m_snare_phi = 0.0f;
+            }
+            // Driving 16th hi-hats with open-hat accent on offbeats
+            if ((s & 1) == 0 || s == 7 || s == 15) {
+                m_hat_env = ((s & 3) == 2) ? 0.85f : 0.36f;
+                m_hat_open = ((s & 3) == 2);
+            }
+            // Rolling Berlin dark sub-bass pattern (D1=36.7Hz, F1=43.65Hz, C1=32.7Hz, A1=55Hz)
+            static constexpr float kBassHz[16] = {
+                0.0f, 73.42f, 73.42f, 0.0f,
+                0.0f, 73.42f, 87.31f, 73.42f,
+                0.0f, 65.41f, 65.41f, 0.0f,
+                0.0f, 55.00f, 65.41f, 73.42f
+            };
+            if (kBassHz[s] > 1.0f) {
+                m_sub_hz = kBassHz[s];
+                m_sub_env = 0.90f;
+            }
+            m_step = (m_step + 1) & 15;
+            m_step_smp = sp16;
+        }
+        --m_step_smp;
+
+        // Xorshift32 noise
+        uint32_t rx = m_rng;
+        rx ^= rx << 13; rx ^= rx >> 17; rx ^= rx << 5;
+        m_rng = rx;
+        const float wn = (static_cast<float>(rx & 0xFFFFu) * (1.0f / 32768.0f)) - 1.0f;
+
+        const float fsr = static_cast<float>(sr);
+        // Kick (punchy 909 pitch sweep 175 Hz -> 47 Hz)
+        m_kick_pitch_env *= std::exp(-1.0f / (0.018f * fsr));
+        m_kick_env       *= std::exp(-1.0f / (0.165f * fsr));
+        const float k_hz = 47.0f + 135.0f * m_kick_pitch_env * m_kick_pitch_env;
+        m_kick_phi += k_hz / fsr;
+        if (m_kick_phi >= 1.0f) m_kick_phi -= 1.0f;
+        const float k_click = wn * m_kick_pitch_env * m_kick_pitch_env * 0.25f;
+        const float kick = std::tanh((std::sin(kTwoPi * m_kick_phi) + k_click) * 1.45f) * m_kick_env * 0.68f;
+
+        // Snare / Clap (resonant 195 Hz shell + stereo crisp noise)
+        m_snare_env *= std::exp(-1.0f / (0.095f * fsr));
+        m_snare_phi += 195.0f / fsr;
+        if (m_snare_phi >= 1.0f) m_snare_phi -= 1.0f;
+        const float snare_body = std::sin(kTwoPi * m_snare_phi) * m_snare_env * m_snare_env * 0.30f;
+        const float snare_n    = wn * m_snare_env * 0.38f;
+
+        // Hi-hat (high-passed metallic noise)
+        m_hat_env *= std::exp(-1.0f / ((m_hat_open ? 0.085f : 0.022f) * fsr));
+        const float c_hh = 1.0f - std::exp(-kTwoPi * 6200.0f / fsr);
+        m_hat_hp += c_hh * (wn - m_hat_hp);
+        const float hat = (wn - m_hat_hp) * m_hat_env * 0.28f;
+
+        // Rolling warm saw+sub bass (gives mud/sub/harmonic meat for PREP & ODE COMP!)
+        m_sub_env *= std::exp(-1.0f / (0.140f * fsr));
+        m_sub_phi += m_sub_hz / fsr;
+        if (m_sub_phi >= 1.0f) m_sub_phi -= 1.0f;
+        const float raw_b = (2.0f * m_sub_phi - 1.0f) * 0.55f + std::sin(kTwoPi * m_sub_phi) * 0.65f;
+        const float c_blp = 1.0f - std::exp(-kTwoPi * (220.0f + 780.0f * m_sub_env) / fsr);
+        m_sub_lp += c_blp * (raw_b - m_sub_lp);
+        const float bass = m_sub_lp * m_sub_env * 0.42f;
+
+        out_l = kick + bass + snare_body + snare_n * 0.92f + hat * 0.80f;
+        out_r = kick + bass + snare_body + snare_n * 1.08f + hat * 1.15f;
+    }
+
+private:
+    double m_sr{48000.0};
+    int m_step{0}, m_step_smp{0};
+    float m_kick_env{0.0f}, m_kick_phi{0.0f}, m_kick_pitch_env{0.0f};
+    float m_snare_env{0.0f}, m_snare_phi{0.0f}, m_hat_env{0.0f};
+    bool  m_hat_open{false};
+    float m_sub_env{0.0f}, m_sub_phi{0.0f}, m_sub_hz{73.42f}, m_sub_lp{0.0f}, m_hat_hp{0.0f};
+    uint32_t m_rng{0x13579BDFu};
+};
+
+// ============================================================================
+// Master WebAssembly Studio Container (Static BSS — Zero Runtime Heap Allocs!)
+// ============================================================================
+struct AethelWebStudio {
+    double sr{48000.0};
+    float out_l[kMaxBlock]{};
+    float out_r[kMaxBlock]{};
+
+    int source_id{0};   // 0=KÖRPER, 1=GLASS FM, 2=KARPLUS, 3=BERLIN DRUMS
+    int fx_id{0};       // 0=OFF, 1=PREP, 2=TRANSIENT, 3=ODE COMP, 4=ZERFALL, 5=RESONANZ, 6=LIQUID ODE
+    bool fx_bypass{false};
+    bool auto_seq{true};
+
+    // Built-in musical Berlin D-minor auto-sequencer for synths
+    int seq_step{0};
+    int seq_smp_rem{0};
+    int seq_gate_rem{0};
+    int seq_cur_key{-1};
+
+    // Source engines (3 real C++20 synths + Berlin drum loop)
+    aethel_koerper::AethelKoerperDsp koerper;
+    aethel_koerper::KoerperTelemetry koerper_tel;
+    aethel_glassfm::AethelGlassFmDsp glassfm;
+    aethel_karplus::AethelKarplusDsp karplus;
+    BerlinDrumLoop drums;
+
+    // Insert FX engines (6 real C++20 FX plugins)
+    aethel_prep::AethelPrepDsp          prep;
+    aethel_transient::AethelTransientDsp transient;
+    aethel_ode_comp::AethelOdeCompDsp   ode_comp;
+    aethel_zerfall::AethelZerfallDsp    zerfall;
+    aethel_resonanz::AethelResonanzDsp  resonanz;
+    aethel_plugin::AethelLiquidOdeDsp   liquid_ode;
+
+    // Master Meter (7th FX / 10th plugin — always active on master bus!)
+    aethel_meter::AethelMeterDsp        meter;
+
+    // Per-engine parameter banks initialized from each plugin's own kParamRanges
+    float p_koerper[13]{};
+    float p_glassfm[7]{};
+    float p_karplus[7]{};
+    float p_prep[7]{};
+    float p_transient[7]{};
+    float p_ode_comp[7]{};
+    float p_zerfall[7]{};
+    float p_resonanz[7]{};
+    float p_liquid_ode[7]{};
+
+    float last_gr_db{0.0f};
+    float last_lorenz_x{0.0f};
+    float last_lorenz_z{0.0f};
+
+    void init_defaults() noexcept {
+        for (int i = 0; i < 13; ++i) p_koerper[i]    = static_cast<float>(aethel_koerper::kParamRanges[i].def_v);
+        for (int i = 0; i < 7;  ++i) p_glassfm[i]    = static_cast<float>(aethel_glassfm::kParamRanges[i].def_v);
+        for (int i = 0; i < 7;  ++i) p_karplus[i]    = static_cast<float>(aethel_karplus::kParamRanges[i].def_v);
+        for (int i = 0; i < 7;  ++i) p_prep[i]       = static_cast<float>(aethel_prep::kParamRanges[i].def_v);
+        for (int i = 0; i < 7;  ++i) p_transient[i]  = static_cast<float>(aethel_transient::kParamRanges[i].def_v);
+        for (int i = 0; i < 7;  ++i) p_ode_comp[i]   = static_cast<float>(aethel_ode_comp::kParamRanges[i].def_v);
+        for (int i = 0; i < 7;  ++i) p_zerfall[i]    = static_cast<float>(aethel_zerfall::kParamRanges[i].def_v);
+        for (int i = 0; i < 7;  ++i) p_resonanz[i]   = static_cast<float>(aethel_resonanz::kParamRanges[i].def_v);
+        for (int i = 0; i < 7;  ++i) p_liquid_ode[i] = static_cast<float>(aethel_plugin::kParamRanges[i].def_v);
+        // Make KÖRPER Corpus & ODE COMP shine right out of the box in browser audition!
+        p_koerper[aethel_koerper::pid_CORPUS_MIX] = 0.74f;
+        p_koerper[aethel_koerper::pid_MATERIAL]   = 0.42f;
+        p_ode_comp[0] = -22.0f; // Threshold -22 dB for immediate audible & visible GR!
+    }
+
+    void init(double sample_rate) noexcept {
+        sr = (sample_rate > 1000.0 && std::isfinite(sample_rate)) ? sample_rate : 48000.0;
+        init_defaults();
+        koerper.set_sample_rate(sr);    koerper.reset();
+        glassfm.set_sample_rate(sr);    glassfm.reset();
+        karplus.set_sample_rate(sr);    karplus.reset();
+        drums.reset(sr);
+        prep.set_sample_rate(sr);       prep.reset();
+        transient.set_sample_rate(sr);  transient.reset();
+        ode_comp.set_sample_rate(sr);   ode_comp.reset();
+        zerfall.set_sample_rate(sr);    zerfall.reset();
+        resonanz.set_sample_rate(sr);   resonanz.reset();
+        liquid_ode.set_sample_rate(sr); liquid_ode.reset();
+        meter.set_sample_rate(sr);      meter.reset();
+        seq_step = 0;
+        seq_smp_rem = 0;
+        seq_gate_rem = 0;
+        seq_cur_key = -1;
+        last_gr_db = 0.0f;
+    }
+
+    void all_notes_off() noexcept {
+        koerper.all_notes_off();
+        glassfm.all_notes_off();
+        karplus.all_notes_off();
+        seq_cur_key = -1;
+        seq_gate_rem = 0;
+    }
+
+    void note_on(int key, float vel) noexcept {
+        const int k = std::clamp(key, 24, 108);
+        const float v = std::clamp(vel, 0.1f, 1.0f);
+        if (source_id == 0) {
+            koerper.note_on(k, v, -1, aethel_koerper::VoiceAllocMode::Poly8);
+        } else if (source_id == 1) {
+            glassfm.note_on(k, v, -1, aethel_glassfm::VoiceAllocMode::Poly8);
+        } else if (source_id == 2) {
+            karplus.note_on(k, v, -1, p_karplus[0], p_karplus[2], p_karplus[5],
+                            static_cast<int32_t>(std::lround(p_karplus[6])),
+                            aethel_karplus::VoiceAllocMode::Poly8);
+        }
+    }
+
+    void note_off(int key) noexcept {
+        const int k = std::clamp(key, 24, 108);
+        if (source_id == 0) koerper.note_off(k, -1);
+        else if (source_id == 1) glassfm.note_off(k, -1);
+        else if (source_id == 2) karplus.note_off(k, -1);
+    }
+
+    void trigger_chord() noexcept {
+        if (source_id == 0) koerper.trigger_test_chord();
+        else if (source_id == 1) glassfm.trigger_test_chord();
+        else if (source_id == 2) {
+            static constexpr int kCh[4] = {50, 57, 62, 65}; // D3, A3, D4, F4
+            for (int i = 0; i < 4; ++i) note_on(kCh[i], 0.85f - 0.04f * i);
+        }
+    }
+
+    inline void step_auto_seq() noexcept {
+        if (!auto_seq || source_id == 3) return;
+        if (seq_gate_rem > 0 && --seq_gate_rem == 0 && seq_cur_key >= 0) {
+            note_off(seq_cur_key);
+            seq_cur_key = -1;
+        }
+        if (seq_smp_rem <= 0) {
+            // Hypnotic Berlin D-minor melodic/bass pattern (118 BPM 8th-notes)
+            static constexpr int kPat[16] = {
+                38, 50, 53, 45,  38, 57, 55, 53,
+                36, 48, 52, 55,  33, 45, 52, 53
+            };
+            static constexpr float kVel[16] = {
+                0.95f, 0.72f, 0.82f, 0.65f,  0.92f, 0.85f, 0.74f, 0.70f,
+                0.90f, 0.70f, 0.80f, 0.76f,  0.92f, 0.68f, 0.78f, 0.84f
+            };
+            const int s = seq_step & 15;
+            if (seq_cur_key >= 0) note_off(seq_cur_key);
+            const int oct_shift = (source_id == 0) ? 0 : 12; // KÖRPER sits deep Berlin D2-A3; GLASS/KARPLUS D3-A4!
+            seq_cur_key = kPat[s] + oct_shift;
+            note_on(seq_cur_key, kVel[s]);
+            const int step_len = static_cast<int>(sr * 60.0 / (118.0 * 2.0)); // 8th note @ 118 BPM
+            seq_smp_rem  = step_len;
+            seq_gate_rem = static_cast<int>(step_len * 0.72f);
+            seq_step = (seq_step + 1) & 15;
+        }
+        --seq_smp_rem;
+    }
+
+    void process(int frames) noexcept {
+        const int n = std::clamp(frames, 0, kMaxBlock);
+        float gr_acc = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            step_auto_seq();
+
+            // 1. Source Generation
+            float sl = 0.0f, sr_ = 0.0f;
+            if (source_id == 0) {
+                koerper.process_sample(p_koerper,
+                    static_cast<int32_t>(std::lround(p_koerper[12])),
+                    aethel_koerper::VoiceAllocMode::Poly8, &koerper_tel, sl, sr_);
+            } else if (source_id == 1) {
+                glassfm.process_sample(p_glassfm[0], p_glassfm[1], p_glassfm[2],
+                    p_glassfm[3], p_glassfm[4], p_glassfm[5],
+                    static_cast<int32_t>(std::lround(p_glassfm[6])),
+                    aethel_glassfm::VoiceAllocMode::Poly8, sl, sr_);
+            } else if (source_id == 2) {
+                karplus.process_sample(p_karplus[0], p_karplus[1], p_karplus[2],
+                    p_karplus[3], p_karplus[4], p_karplus[5],
+                    static_cast<int32_t>(std::lround(p_karplus[6])),
+                    aethel_karplus::VoiceAllocMode::Poly8, sl, sr_);
+            } else {
+                drums.process_sample(sl, sr_);
+            }
+
+            // 2. Insert FX Chain (6 Real C++20 FX Plugins!)
+            float fl = sl, fr = sr_;
+            if (!fx_bypass && fx_id > 0) {
+                if (fx_id == 1) {
+                    prep.process_sample(sl, sr_,
+                        p_prep[0], p_prep[1], p_prep[2], p_prep[3], p_prep[4], p_prep[5],
+                        static_cast<int32_t>(std::lround(p_prep[6])), fl, fr);
+                    gr_acc = std::max(gr_acc, prep.last_ode_gr_db());
+                } else if (fx_id == 2) {
+                    transient.process_sample(sl, sr_,
+                        p_transient[0], p_transient[1], p_transient[2], p_transient[3], p_transient[4], p_transient[5],
+                        static_cast<int32_t>(std::lround(p_transient[6])), fl, fr);
+                } else if (fx_id == 3) {
+                    ode_comp.process_sample(sl, sr_,
+                        p_ode_comp[0], p_ode_comp[1], p_ode_comp[2], p_ode_comp[3], p_ode_comp[4], p_ode_comp[5],
+                        static_cast<int32_t>(std::lround(p_ode_comp[6])), fl, fr);
+                    gr_acc = std::max(gr_acc, ode_comp.total_gr_db());
+                } else if (fx_id == 4) {
+                    zerfall.process_sample(sl, sr_,
+                        p_zerfall[0], p_zerfall[1], p_zerfall[2], p_zerfall[3], p_zerfall[4], p_zerfall[5],
+                        static_cast<int32_t>(std::lround(p_zerfall[6])), fl, fr);
+                } else if (fx_id == 5) {
+                    resonanz.process_sample(sl, sr_,
+                        p_resonanz[0], p_resonanz[1], p_resonanz[2], p_resonanz[3], p_resonanz[4], p_resonanz[5],
+                        static_cast<int32_t>(std::lround(p_resonanz[6])), fl, fr);
+                } else if (fx_id == 6) {
+                    const float trim_lin = std::pow(10.0f, p_liquid_ode[6] / 20.0f);
+                    liquid_ode.process_sample(sl, sr_,
+                        p_liquid_ode[0], p_liquid_ode[1],
+                        static_cast<int32_t>(std::lround(p_liquid_ode[2])),
+                        p_liquid_ode[3], p_liquid_ode[4], p_liquid_ode[5], trim_lin, fl, fr);
+                }
+            }
+
+            // 3. Master P04 Aethel METER (Calibrated BS.1770-4 LUFS + 4x True Peak!)
+            // Comfortable browser headphone headroom (~ -11 LUFS, never clipping ears)
+            float ml = fl * 0.72f, mr = fr * 0.72f;
+            meter.process_sample(ml, mr, 0.0f, 0.0f, ml, mr);
+
+            out_l[i] = std::isfinite(ml) ? std::clamp(ml, -0.96f, 0.96f) : 0.0f;
+            out_r[i] = std::isfinite(mr) ? std::clamp(mr, -0.96f, 0.96f) : 0.0f;
+        }
+        last_gr_db = gr_acc;
+        koerper.publish_telemetry(koerper_tel, 0.0f, 0.0f);
+        last_lorenz_x = koerper_tel.chaos_x_live.load(std::memory_order_relaxed);
+        last_lorenz_z = koerper_tel.chaos_z_live.load(std::memory_order_relaxed);
+    }
+};
+
+alignas(16) static AethelWebStudio g_studio;
+
+} // namespace
+
+// ============================================================================
+// Exported C ABI for Web Audio AudioWorklet & Fallback ScriptProcessor
+// ============================================================================
+
+AETHEL_EXPORT void studio_init(double sr) { g_studio.init(sr); }
+AETHEL_EXPORT float *studio_get_left_buf() { return g_studio.out_l; }
+AETHEL_EXPORT float *studio_get_right_buf() { return g_studio.out_r; }
+
+AETHEL_EXPORT void studio_set_source(int src_id) {
+    const int s = std::clamp(src_id, 0, 3);
+    if (s != g_studio.source_id) {
+        g_studio.all_notes_off();
+        g_studio.source_id = s;
+        g_studio.seq_smp_rem = 0;
+    }
+}
+
+AETHEL_EXPORT void studio_set_fx(int fx_id) {
+    const int f = std::clamp(fx_id, 0, 6);
+    if (f != g_studio.fx_id) {
+        g_studio.fx_id = f;
+        g_studio.prep.reset();
+        g_studio.transient.reset();
+        g_studio.ode_comp.reset();
+        g_studio.zerfall.reset();
+        g_studio.resonanz.reset();
+        g_studio.liquid_ode.reset();
+    }
+}
+
+AETHEL_EXPORT void studio_set_fx_bypass(int byp) { g_studio.fx_bypass = (byp != 0); }
+
+AETHEL_EXPORT void studio_set_auto_seq(int on) {
+    const bool en = (on != 0);
+    if (!en && g_studio.auto_seq && g_studio.seq_cur_key >= 0) {
+        g_studio.note_off(g_studio.seq_cur_key);
+        g_studio.seq_cur_key = -1;
+    }
+    g_studio.auto_seq = en;
+    if (en) g_studio.seq_smp_rem = 0;
+}
+
+AETHEL_EXPORT void studio_set_src_param(int idx, float val) {
+    if (!std::isfinite(val)) return;
+    if (g_studio.source_id == 0 && idx >= 0 && idx < 13) g_studio.p_koerper[idx] = val;
+    else if (g_studio.source_id == 1 && idx >= 0 && idx < 7) g_studio.p_glassfm[idx] = val;
+    else if (g_studio.source_id == 2 && idx >= 0 && idx < 7) g_studio.p_karplus[idx] = val;
+}
+
+AETHEL_EXPORT void studio_set_fx_param(int idx, float val) {
+    if (!std::isfinite(val) || idx < 0 || idx >= 7) return;
+    switch (g_studio.fx_id) {
+        case 1: g_studio.p_prep[idx]       = val; break;
+        case 2: g_studio.p_transient[idx]  = val; break;
+        case 3: g_studio.p_ode_comp[idx]   = val; break;
+        case 4: g_studio.p_zerfall[idx]    = val; break;
+        case 5: g_studio.p_resonanz[idx]   = val; break;
+        case 6: g_studio.p_liquid_ode[idx] = val; break;
+        default: break;
+    }
+}
+
+AETHEL_EXPORT void studio_note_on(int key, float vel) { g_studio.note_on(key, vel); }
+AETHEL_EXPORT void studio_note_off(int key) { g_studio.note_off(key); }
+AETHEL_EXPORT void studio_trigger_chord() { g_studio.trigger_chord(); }
+AETHEL_EXPORT void studio_panic() { g_studio.all_notes_off(); }
+AETHEL_EXPORT void studio_process(int frames) { g_studio.process(frames); }
+
+AETHEL_EXPORT float studio_get_lufs()         { return g_studio.meter.short_term_lufs(); }
+AETHEL_EXPORT float studio_get_true_peak_db() { return g_studio.meter.max_true_peak_db(); }
+AETHEL_EXPORT float studio_get_gr_db()        { return g_studio.last_gr_db; }
+AETHEL_EXPORT float studio_get_lorenz_x()     { return g_studio.last_lorenz_x; }
+AETHEL_EXPORT float studio_get_lorenz_z()     { return g_studio.last_lorenz_z; }
+AETHEL_EXPORT void  studio_reset_meter()      { g_studio.meter.reset_integrated_and_peaks(); }
