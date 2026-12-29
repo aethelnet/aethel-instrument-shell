@@ -2,6 +2,7 @@
 
 #include "aethel_cad_canvas.hpp"
 #include "aethel_dsp_shell.hpp"
+#include "aethel_preset_store.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -60,6 +61,7 @@ struct SliderSpec {
     double max_val{1.0};
     double def_val{0.5};
     bool bipolar{false};
+    const char *hint{nullptr};
 };
 
 struct ModeBarSpec {
@@ -134,7 +136,8 @@ public:
 
     AethelCadUi(PluginUiSpec spec, PluginUiCallbacks cb)
         : m_spec(std::move(spec)), m_cb(std::move(cb)) {
-        m_light_theme = m_spec.default_light;
+        m_light_theme = PresetStore::load_theme_pref(m_spec.catalog_id, m_spec.default_light);
+        m_user_presets = PresetStore::load_user_presets(m_spec.catalog_id);
         apply_theme_palette();
         rebuild_canvas_backing();
         compute_layout();
@@ -163,7 +166,14 @@ public:
     [[nodiscard]] CadCanvas &canvas() noexcept { return m_canvas; }
     [[nodiscard]] const Palette &palette() const noexcept { return m_pal; }
     void set_palette(const Palette &p) noexcept { m_pal = p; }
-    void set_light_theme(bool light) noexcept { m_light_theme = light; apply_theme_palette(); }
+    void set_light_theme(bool light, bool persist = false) {
+        m_light_theme = light;
+        apply_theme_palette();
+        if (persist) PresetStore::save_theme_pref(m_spec.catalog_id, m_light_theme);
+    }
+    [[nodiscard]] bool preset_menu_open() const noexcept { return m_preset_menu_open; }
+    void set_preset_menu_open(bool open) noexcept { m_preset_menu_open = open; }
+    [[nodiscard]] size_t user_preset_count() const noexcept { return m_user_presets.size(); }
 
     void set_resize_callback(std::function<bool(uint32_t, uint32_t)> fn) {
         m_cb.on_resize_request = std::move(fn);
@@ -237,6 +247,10 @@ public:
         draw_attenuator_matrix();
         draw_footer_strip();
 
+        if (m_preset_menu_open) {
+            draw_preset_menu();
+        }
+
         c.stroke_rect_sharp({0, 0, m_log_w, m_log_h}, p.border_hi);
     }
 
@@ -248,7 +262,14 @@ public:
         m_hover_x = x;
         m_hover_y = y;
 
-        // 0. Pro Utility Bar (Row 1) — Left click only
+        // 0a. Active CAD Preset Dropdown Menu intercepts clicks cleanly
+        if (m_preset_menu_open) {
+            if (!right_button && handle_preset_menu_click(x, y)) return;
+            m_preset_menu_open = false;
+            if (!m_ub.pre_name.contains(x, y)) return;
+        }
+
+        // 0b. Pro Utility Bar (Row 1) — Left click only
         if (!right_button && m_util_rect.contains(x, y)) {
             handle_utility_click(x, y);
             return;
@@ -427,6 +448,13 @@ public:
     void on_mouse_wheel(float phys_x, float phys_y, float delta_steps, bool shift_held) {
         const float x = phys_x / m_scale;
         const float y = phys_y / m_scale;
+        if (m_preset_menu_open && preset_menu_rect().contains(x, y)) {
+            const int total = total_preset_count();
+            const int max_vis = std::max(1, preset_menu_max_visible());
+            const int max_scroll = std::max(0, total - max_vis);
+            m_preset_scroll = std::clamp(m_preset_scroll + ((delta_steps > 0.0f) ? -1 : 1), 0, max_scroll);
+            return;
+        }
         const double scale = shift_held ? 0.008 : 0.032;
         for (size_t i = 0; i < m_slider_rects.size(); ++i) {
             if (m_slider_rects[i].contains(x, y)) {
@@ -591,23 +619,103 @@ private:
         m_preset_modified = true;
     }
 
+    int total_preset_count() const noexcept {
+        return static_cast<int>(m_spec.presets.size() + m_user_presets.size());
+    }
+
     void apply_preset(int idx) {
-        if (m_spec.presets.empty()) return;
-        const int n = static_cast<int>(m_spec.presets.size());
-        m_preset_idx = ((idx % n) + n) % n;
+        const int n_fac = static_cast<int>(m_spec.presets.size());
+        const int total = total_preset_count();
+        if (total <= 0) return;
+        m_preset_idx = ((idx % total) + total) % total;
         push_undo_before_edit();
-        apply_state(m_spec.presets[static_cast<size_t>(m_preset_idx)].values);
+        if (m_preset_idx < n_fac) {
+            apply_state(m_spec.presets[static_cast<size_t>(m_preset_idx)].values);
+        } else {
+            const auto &up = m_user_presets[static_cast<size_t>(m_preset_idx - n_fac)];
+            apply_state(up.values);
+            if (up.has_shell && m_cb.shell_params) {
+                m_cb.shell_params->routing.store(std::clamp(up.routing, 0, 2), std::memory_order_relaxed);
+                m_cb.shell_params->hq_2x.store(up.hq_2x, std::memory_order_relaxed);
+            }
+        }
         commit_undo_after_edit();
         m_preset_modified = false;
     }
 
+    void save_current_as_user_preset() {
+        const int next_num = static_cast<int>(m_user_presets.size()) + 1;
+        char name_buf[32]{};
+        std::snprintf(name_buf, sizeof(name_buf), "USER %02d", next_num);
+        const int routing = m_cb.shell_params ? m_cb.shell_params->routing.load(std::memory_order_relaxed) : 0;
+        const bool hq = m_cb.shell_params ? m_cb.shell_params->hq_2x.load(std::memory_order_relaxed) : false;
+        UserPresetEntry created{};
+        if (PresetStore::save_user_preset(m_spec.catalog_id, name_buf, capture_state(), routing, hq, &created)) {
+            m_user_presets.push_back(std::move(created));
+            m_preset_idx = total_preset_count() - 1;
+            m_preset_modified = false;
+        }
+    }
+
+    int preset_menu_max_visible() const noexcept {
+        return std::clamp(static_cast<int>((m_log_h - 118.0f) / 22.0f), 4, 12);
+    }
+
+    Rect preset_menu_rect() const noexcept {
+        constexpr float kRowH = 22.0f;
+        const int vis = std::min(std::max(1, total_preset_count()), preset_menu_max_visible());
+        const float w = std::max(236.0f, m_ub.pre_next.right() - m_ub.pre_prev.x);
+        const float h = kRowH * static_cast<float>(vis + 1) + 2.0f; // +1 for [+ SAVE USER PRESET] row
+        return {m_ub.pre_prev.x, m_util_rect.bottom() - 1.0f, std::min(w, m_log_w - 8.0f), h};
+    }
+
+    bool handle_preset_menu_click(float x, float y) {
+        const Rect mr = preset_menu_rect();
+        if (!mr.contains(x, y)) return false;
+        constexpr float kRowH = 22.0f;
+        const int row = static_cast<int>((y - (mr.y + 1.0f)) / kRowH);
+        if (row == 0) {
+            save_current_as_user_preset();
+            m_preset_menu_open = false;
+            return true;
+        }
+        const int idx = m_preset_scroll + (row - 1);
+        const int n_fac = static_cast<int>(m_spec.presets.size());
+        const int total = total_preset_count();
+        if (idx >= 0 && idx < total) {
+            // Check inline [X] delete button on user presets
+            if (idx >= n_fac && x >= (mr.right() - 24.0f)) {
+                const size_t uidx = static_cast<size_t>(idx - n_fac);
+                PresetStore::delete_user_preset(m_user_presets[uidx].file_path);
+                m_user_presets.erase(m_user_presets.begin() + static_cast<ptrdiff_t>(uidx));
+                if (m_preset_idx >= total_preset_count()) {
+                    m_preset_idx = std::max(0, total_preset_count() - 1);
+                }
+                return true;
+            }
+            apply_preset(idx);
+            m_preset_menu_open = false;
+            return true;
+        }
+        return true;
+    }
+
     void handle_utility_click(float x, float y) {
-        if (m_ub.pre_prev.contains(x, y) && !m_spec.presets.empty()) {
+        if (m_ub.pre_prev.contains(x, y) && total_preset_count() > 0) {
             apply_preset(m_preset_idx - 1);
             return;
         }
-        if ((m_ub.pre_next.contains(x, y) || m_ub.pre_name.contains(x, y)) && !m_spec.presets.empty()) {
+        if (m_ub.pre_next.contains(x, y) && total_preset_count() > 0) {
             apply_preset(m_preset_idx + 1);
+            return;
+        }
+        if (m_ub.pre_name.contains(x, y)) {
+            m_preset_menu_open = !m_preset_menu_open;
+            if (m_preset_menu_open) {
+                m_user_presets = PresetStore::load_user_presets(m_spec.catalog_id);
+                const int max_vis = preset_menu_max_visible();
+                m_preset_scroll = std::clamp(m_preset_idx - max_vis / 2, 0, std::max(0, total_preset_count() - max_vis));
+            }
             return;
         }
         if (m_ub.ab_a.contains(x, y) && m_active_slot != 0) {
@@ -659,7 +767,7 @@ private:
             }
         }
         if (m_ub.theme.contains(x, y)) {
-            set_light_theme(!m_light_theme);
+            set_light_theme(!m_light_theme, true);
             return;
         }
     }
@@ -762,21 +870,32 @@ private:
             c.draw_vline(r.right(), r.y, r.bottom(), p.border);
         };
 
-        // 1. Factory Preset Selector: [ < ]  PRESET NAME  [ > ]
-        const bool has_pre = !m_spec.presets.empty();
+        // 1. Factory + User Preset Selector: [ < ]  PRESET NAME v  [ > ]
+        const int n_fac = static_cast<int>(m_spec.presets.size());
+        const int total_pre = total_preset_count();
+        const bool has_pre = total_pre > 0;
         draw_ubtn(m_ub.pre_prev, "<", false, false, has_pre);
         {
             const Rect r = m_ub.pre_name;
-            const bool hov = has_pre && r.contains(m_hover_x, m_hover_y);
-            if (hov) c.fill_rect(r.x, r.y, r.w, r.h, p.panel_hov);
-            char plbl[48]{};
+            const bool hov = r.contains(m_hover_x, m_hover_y) || m_preset_menu_open;
+            if (m_preset_menu_open) c.fill_rect(r.x, r.y, r.w, r.h, p.inv_bg);
+            else if (hov) c.fill_rect(r.x, r.y, r.w, r.h, p.panel_hov);
+            char plbl[64]{};
             if (has_pre) {
-                const auto &pr = m_spec.presets[static_cast<size_t>(std::clamp(m_preset_idx, 0, static_cast<int>(m_spec.presets.size()) - 1))];
-                std::snprintf(plbl, sizeof(plbl), "%02d %s%s", m_preset_idx + 1, pr.name, m_preset_modified ? "*" : "");
+                const int idx = std::clamp(m_preset_idx, 0, total_pre - 1);
+                if (idx < n_fac) {
+                    std::snprintf(plbl, sizeof(plbl), "%02d %s%s", idx + 1, m_spec.presets[static_cast<size_t>(idx)].name, m_preset_modified ? "*" : "");
+                } else {
+                    const int uidx = idx - n_fac;
+                    std::snprintf(plbl, sizeof(plbl), "U%d %s%s", uidx + 1, m_user_presets[static_cast<size_t>(uidx)].name.c_str(), m_preset_modified ? "*" : "");
+                }
             } else {
                 std::snprintf(plbl, sizeof(plbl), "01 DEFAULT");
             }
-            c.draw_text(r.x + 8.0f, r.y + 9.5f, plbl, 6.8f, p.text_pri, CadCanvas::Align::Left, 1.05f);
+            const Color fg = m_preset_menu_open ? p.inv_fg : p.text_pri;
+            const Color caret_c = m_preset_menu_open ? p.inv_fg : p.text_dim;
+            c.draw_text(r.x + 8.0f, r.y + 9.5f, plbl, 6.8f, fg, CadCanvas::Align::Left, 1.05f);
+            c.draw_text(r.right() - 8.0f, r.y + 9.5f, m_preset_menu_open ? "^" : "V", 5.8f, caret_c, CadCanvas::Align::Right, 1.0f);
             c.draw_vline(r.right(), r.y, r.bottom(), p.border);
         }
         draw_ubtn(m_ub.pre_next, ">", false, false, has_pre);
@@ -949,14 +1068,105 @@ private:
         }
     }
 
+    void draw_preset_menu() {
+        auto &c = m_canvas;
+        const auto &p = m_pal;
+        const Rect mr = preset_menu_rect();
+        constexpr float kRowH = 22.0f;
+
+        // Crisp architectural dropdown overlay with dark drop shadow frame
+        c.fill_rect(mr.x + 3.0f, mr.y + 3.0f, mr.w, mr.h, Color::hex(0x000000, 90));
+        c.fill_rect(mr.x, mr.y, mr.w, mr.h, p.panel);
+
+        // Row 0: [+ SAVE CURRENT AS USER PRESET]
+        const Rect save_r{mr.x + 1.0f, mr.y + 1.0f, mr.w - 2.0f, kRowH};
+        const bool save_hov = save_r.contains(m_hover_x, m_hover_y);
+        c.fill_rect(save_r.x, save_r.y, save_r.w, save_r.h, save_hov ? p.accent : p.bg);
+        c.draw_text(save_r.x + 10.0f, save_r.y + 7.5f, "+ SAVE CURRENT AS USER PRESET", 6.4f,
+                    save_hov ? Color::hex(0xF6F7F9) : p.accent, CadCanvas::Align::Left, 1.15f);
+        c.draw_hline(mr.x, mr.right(), save_r.bottom(), p.border_hi);
+
+        const int n_fac = static_cast<int>(m_spec.presets.size());
+        const int total = total_preset_count();
+        const int vis = std::min(std::max(1, total), preset_menu_max_visible());
+        for (int r = 0; r < vis; ++r) {
+            const int idx = m_preset_scroll + r;
+            if (idx >= total) break;
+            const Rect rr{mr.x + 1.0f, save_r.bottom() + r * kRowH, mr.w - 2.0f, kRowH};
+            const bool is_sel = (idx == m_preset_idx);
+            const bool is_hov = rr.contains(m_hover_x, m_hover_y);
+            const bool is_user = (idx >= n_fac);
+
+            if (is_sel) {
+                c.fill_rect(rr.x, rr.y, rr.w, rr.h, p.inv_bg);
+                c.fill_rect(rr.x, rr.y, 3.0f, rr.h, p.accent);
+            } else if (is_hov) {
+                c.fill_rect(rr.x, rr.y, rr.w, rr.h, p.panel_hov);
+            }
+            char line[64]{};
+            if (!is_user) {
+                std::snprintf(line, sizeof(line), "%02d  %s", idx + 1, m_spec.presets[static_cast<size_t>(idx)].name);
+            } else {
+                const int ui = idx - n_fac;
+                std::snprintf(line, sizeof(line), "U%d  %s", ui + 1, m_user_presets[static_cast<size_t>(ui)].name.c_str());
+            }
+            c.draw_text(rr.x + 10.0f, rr.y + 7.5f, line, 6.6f,
+                        is_sel ? p.inv_fg : (is_hov ? p.text_pri : p.text_sec),
+                        CadCanvas::Align::Left, is_sel ? 1.15f : 1.0f);
+
+            if (is_user) {
+                const Rect del_r{rr.right() - 22.0f, rr.y, 22.0f, rr.h};
+                const bool del_hov = del_r.contains(m_hover_x, m_hover_y);
+                c.draw_text(del_r.cx(), rr.y + 7.5f, "X", 6.2f,
+                            del_hov ? p.warn : (is_sel ? p.inv_fg : p.text_dim),
+                            CadCanvas::Align::Center, 1.1f);
+            }
+            if (r + 1 < vis) c.draw_hline(rr.x, rr.right(), rr.bottom() - 1.0f, p.border.with_alpha(120));
+        }
+
+        c.stroke_rect_sharp(mr, p.border_hi);
+    }
+
+    void build_hover_tooltip(char *buf, size_t sz) const noexcept {
+        if (m_preset_menu_open) {
+            std::snprintf(buf, sz, "PRESET BROWSER  /  CLICK TO LOAD  /  + SAVE TO DISK  /  X TO DELETE");
+            return;
+        }
+        const float x = m_hover_x, y = m_hover_y;
+        if (m_ub.pre_name.contains(x, y)) { std::snprintf(buf, sz, "PRESET MENU  /  CLICK TO BROWSE OR SAVE LOCAL USER PRESETS"); return; }
+        if (m_ub.pre_prev.contains(x, y) || m_ub.pre_next.contains(x, y)) { std::snprintf(buf, sz, "PRESET STEP  /  CYCLE FACTORY AND SAVED USER PRESETS"); return; }
+        if (m_ub.ab_a.contains(x, y) || m_ub.ab_b.contains(x, y) || m_ub.ab_copy.contains(x, y)) { std::snprintf(buf, sz, "A/B COMPARE  /  INSTANTLY AUDITION TWO PARAMETER SNAPSHOTS"); return; }
+        if (m_ub.undo.contains(x, y) || m_ub.redo.contains(x, y)) { std::snprintf(buf, sz, "HISTORY  /  32-STEP PLUGIN UNDO / REDO STACK"); return; }
+        if (m_ub.routing.contains(x, y)) { std::snprintf(buf, sz, "MATRIX ROUTING  /  CYCLE STEREO (ST) / MID-ONLY / SIDE-ONLY"); return; }
+        if (m_ub.hq.contains(x, y)) { std::snprintf(buf, sz, "HQ:2X  /  ZERO-LATENCY 2X POLYPHASE IIR OVERSAMPLING (>60DB)"); return; }
+        if (m_ub.delta.contains(x, y)) { std::snprintf(buf, sz, "DELTA MONITOR  /  SOLO (WET - DRY) ADDED ARTIFACTS ONLY"); return; }
+        if (m_ub.bypass.contains(x, y)) { std::snprintf(buf, sz, "TRUE BYPASS  /  CLICK-FREE 5MS CROSSFADE TO DRY INPUT"); return; }
+        if (m_ub.theme.contains(x, y)) { std::snprintf(buf, sz, "THEME SWITCH  /  DARK LAB (DK) / BRAUN ATELIER LIGHT (LT)"); return; }
+        if (m_resize_rect.contains(x, y)) { std::snprintf(buf, sz, "FLUID RESIZE  /  DRAG FREELY  /  SHIFT: ASPECT  /  DBL: 100%%"); return; }
+        if (m_spec.mode_bar.enabled && m_mode_rect.contains(x, y)) { std::snprintf(buf, sz, "ENGINE TOPOLOGY  /  CLICK TAB TO SWITCH DSP ARCHITECTURE"); return; }
+        for (size_t i = 0; i < m_slider_rects.size() && i < m_spec.sliders.size(); ++i) {
+            if (m_slider_rects[i].contains(x, y)) {
+                const auto &s = m_spec.sliders[i];
+                if (s.hint && *s.hint) std::snprintf(buf, sz, "%s", s.hint);
+                else std::snprintf(buf, sz, "P%u %s  /  DRAG  /  SHIFT: 10X FINE  /  R-CLICK: RESET", static_cast<unsigned>(i + 1), s.label);
+                return;
+            }
+        }
+        if (m_spec.xy_pad.enabled && m_stage_rect.contains(x, y)) {
+            std::snprintf(buf, sz, "2D XY RETICLE  /  DRAG TO CALIBRATE  /  SHIFT: 10X FINE  /  R-CLICK: RESET");
+            return;
+        }
+        std::snprintf(buf, sz, "XY RETICLE: DRAG   /   SHIFT: 10X FINE   /   R-CLICK: RESET   /   WHEEL: STEP");
+    }
+
     void draw_footer_strip() {
         auto &c = m_canvas;
         const auto &p = m_pal;
         const float fy = m_log_h - 22.0f;
         c.fill_rect(0.0f, fy, m_log_w, 22.0f, p.bg);
-        c.draw_text(14.0f, fy + 8.0f,
-                    "XY RETICLE: DRAG   /   SHIFT: 10X FINE   /   R-CLICK: RESET   /   WHEEL: STEP",
-                    6.2f, p.text_dim, CadCanvas::Align::Left, 0.95f);
+        char tip[128]{};
+        build_hover_tooltip(tip, sizeof(tip));
+        c.draw_text(14.0f, fy + 8.0f, tip, 6.1f, p.text_dim, CadCanvas::Align::Left, 0.95f);
         const bool hq = m_cb.shell_params && m_cb.shell_params->hq_2x.load(std::memory_order_relaxed);
         c.draw_text(m_log_w - 24.0f, fy + 8.0f,
                     hq ? "2X POLYPHASE IIR   /   0 SMP LATENCY   /   AETHEL BERLIN"
@@ -993,9 +1203,12 @@ private:
     Rect m_resize_rect{};
     std::vector<Rect> m_slider_rects;
 
-    // A/B Compare, Factory Preset & Undo/Redo state
+    // A/B Compare, Factory & User Preset Dropdown & Undo/Redo state
     int m_preset_idx{0};
     bool m_preset_modified{false};
+    bool m_preset_menu_open{false};
+    int m_preset_scroll{0};
+    std::vector<UserPresetEntry> m_user_presets;
     int m_active_slot{0};
     std::vector<double> m_slot_a;
     std::vector<double> m_slot_b;
