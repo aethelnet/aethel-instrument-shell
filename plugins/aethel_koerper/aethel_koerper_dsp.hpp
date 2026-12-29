@@ -407,9 +407,9 @@ public:
             sw_l += osc * w * (1.0f - 0.5f * std::max(0.0f, pan));
             sw_r += osc * w * (1.0f + 0.5f * std::min(0.0f, pan));
         }
-        const float sw_norm = 1.0f / (1.0f + 2.72f * side_w);
-        sw_l *= sw_norm;
-        sw_r *= sw_norm;
+        const float sw_norm = 1.0f / std::sqrt(1.0f + 4.0f * (side_w * 0.72f) * (side_w * 0.72f));
+        sw_l *= sw_norm * 1.15f;
+        sw_r *= sw_norm * 1.15f;
 
         // Hard-Sync Screamer Slave Oscillator (P7 SYNC / FOLD + Envelope + Mod Wheel + Chaos X!)
         const float sync_amt = std::clamp(p_sync + mod_wheel * 0.40f + aftertouch * 0.30f + p_chaos * 0.32f * cx, 0.0f, 1.35f);
@@ -426,24 +426,27 @@ public:
 
         // Blend Hard-Sync + Analog Wavefold grit cleanly into stereo Swarm
         const float sync_mix = std::clamp(p_sync * (topology == 2 ? 0.85f : 0.62f), 0.0f, 0.85f);
-        float ca_l = (1.0f - sync_mix * 0.55f) * sw_l + sync_mix * sync_osc;
-        float ca_r = (1.0f - sync_mix * 0.55f) * sw_r + sync_mix * sync_osc;
+        float ca_l = (1.0f - sync_mix * 0.42f) * sw_l + sync_mix * 0.85f * sync_osc;
+        float ca_r = (1.0f - sync_mix * 0.42f) * sw_r + sync_mix * 0.85f * sync_osc;
 
         if (p_sync > 0.25f) {
             const float fw = (p_sync - 0.25f) / 0.75f;
             const float fg = 1.0f + fw * (topology == 2 ? 3.8f : 2.2f);
-            ca_l = (1.0f - 0.55f * fw) * ca_l + 0.55f * fw * std::sin(ca_l * fg);
-            ca_r = (1.0f - 0.55f * fw) * ca_r + 0.55f * fw * std::sin(ca_r * fg);
+            ca_l = (1.0f - 0.48f * fw) * ca_l + 0.48f * fw * std::sin(ca_l * fg);
+            ca_r = (1.0f - 0.48f * fw) * ca_r + 0.48f * fw * std::sin(ca_r * fg);
         }
 
-        // Rock-solid Analog Sub-Octave Anchor (-1 octave sine + warm triangle!)
+        // Thunderous Analog Sub-Octave + Fundamental Chest Anchor (never lets KÖRPER sound thin!)
         const float dt_sub = static_cast<float>(std::min(0.45, (f0 * 0.5) * m_inv_sr));
         m_sub_phi += dt_sub;
         if (m_sub_phi >= 1.0f) m_sub_phi -= 1.0f;
-        const float sub_wave = 0.75f * std::sin(kTwoPi * m_sub_phi) + 0.25f * ((m_sub_phi < 0.5f) ? (4.0f * m_sub_phi - 1.0f) : (3.0f - 4.0f * m_sub_phi));
-        const float sub_lvl = (topology == 1 || topology == 2) ? (0.42f + 0.22f * (1.0f - p_morph)) : (0.28f * (1.0f - p_morph * 0.6f));
-        ca_l += sub_wave * sub_lvl;
-        ca_r += sub_wave * sub_lvl;
+        const float fund_sin = std::sin(kTwoPi * m_sw_phi[0]);
+        const float sub_wave = 0.72f * std::sin(kTwoPi * m_sub_phi)
+                             + 0.28f * ((m_sub_phi < 0.5f) ? (4.0f * m_sub_phi - 1.0f) : (3.0f - 4.0f * m_sub_phi));
+        const float sub_lvl = (topology == 1 || topology == 2) ? (0.58f + 0.20f * (1.0f - p_morph)) : (0.44f + 0.14f * (1.0f - p_morph));
+        const float chest_anchor = sub_wave * sub_lvl + fund_sin * 0.36f;
+        ca_l += chest_anchor;
+        ca_r += chest_anchor;
 
         const float ca_mono = 0.5f * (ca_l + ca_r);
         m_last_core_a = std::min(1.0f, std::abs(ca_mono) * vactrol);
@@ -460,16 +463,17 @@ public:
         static constexpr float kSteelRat[kCorpusModes]    = {1.00f, 1.49f, 2.09f, 2.81f, 3.74f, 4.92f, 6.28f, 7.85f};
         // Dark Choir Formant frequencies (fixed vocal-tract formants: sub-chest + O/U/A/E choir!)
         static constexpr float kChoirHz[kCorpusModes]     = {138.0f, 275.0f, 590.0f, 920.0f, 1480.0f, 2380.0f, 2950.0f, 3650.0f};
-        static constexpr float kModeGain[kCorpusModes]    = {0.42f, 0.36f, 0.30f, 0.25f, 0.20f, 0.17f, 0.14f, 0.11f};
+        // Heavy fundamental & low-chest weighting so the corpus feels massive & weighty!
+        static constexpr float kModeGain[kCorpusModes]    = {0.88f, 0.58f, 0.42f, 0.34f, 0.26f, 0.21f, 0.17f, 0.13f};
 
         const float eff_mat = std::clamp(p_mat + p_chaos * 0.22f * cz, 0.0f, 1.0f);
-        const float body_q  = m_panic ? 1.5f : (3.2f * std::pow(10.5f, p_ring)); // Q: 3.2 (cabinet) .. 33.6 (cathedral steel/choir!)
+        const float body_q  = m_panic ? 1.5f : (3.0f * std::pow(9.5f, p_ring)); // Q: 3.0 .. 28.5
         const float body_k  = 1.0f / body_q;
-        // Compensate bandpass RMS smoothly as Q increases so resonance stays loud without clipping
-        const float q_comp  = 0.55f + 0.45f * std::sqrt(body_q / 6.0f);
+        // True RMS bandpass compensation so narrow modal resonators punch with full authority!
+        const float q_comp  = 0.95f + 0.72f * std::sqrt(body_q / 4.0f);
 
         // Excite physical corpus by gated Core A signal (stops cleanly on note-off!)
-        const float exc_in = ca_mono * vactrol * (m_panic ? 0.0f : 0.85f);
+        const float exc_in = ca_mono * vactrol * (m_panic ? 0.0f : 1.05f);
 
         float cb_l = 0.0f, cb_r = 0.0f;
         const float mat3 = eff_mat * 3.0f; // 0..1 Wood->Concrete, 1..2 Concrete->Steel, 2..3 Steel->Choir!
@@ -504,15 +508,17 @@ public:
             // Bandpass output = v1 * body_k * q_comp (odd/even stereo corpus spread!)
             const float mode_out = v1 * body_k * q_comp * kModeGain[m];
             if ((m & 1) == 0) {
-                cb_l += mode_out * 1.18f;
-                cb_r += mode_out * 0.72f;
+                cb_l += mode_out * 1.15f;
+                cb_r += mode_out * 0.80f;
             } else {
-                cb_l += mode_out * 0.72f;
-                cb_r += mode_out * 1.18f;
+                cb_l += mode_out * 0.80f;
+                cb_r += mode_out * 1.15f;
             }
         }
-        cb_l = std::tanh(cb_l * 1.45f);
-        cb_r = std::tanh(cb_r * 1.45f);
+        // Fuse warm low-end acoustic chest right into the Corpus so even 100% Corpus Mix hits HARD!
+        const float body_chest = chest_anchor * vactrol * 0.62f;
+        cb_l = std::tanh((cb_l + body_chest) * 1.35f);
+        cb_r = std::tanh((cb_r + body_chest) * 1.35f);
         m_last_body = std::min(1.0f, 0.5f * (std::abs(cb_l) + std::abs(cb_r)));
 
         // ------------------------------------------------------------------
@@ -520,29 +526,29 @@ public:
         // ------------------------------------------------------------------
         float flt_in_l = 0.0f, flt_in_r = 0.0f;
         if (topology == 0) {
-            // 01 CORPUS EXCITE: Swarm morphs cleanly into massive 8-Mode Physical Body!
-            const float dry_w = (1.0f - p_cmix * 0.85f) * vactrol;
-            const float wet_w = (0.20f + 1.15f * p_cmix);
+            // 01 CORPUS EXCITE: Keep fat Swarm weight underneath while 8-Mode Corpus roars over it!
+            const float dry_w = (1.0f - p_cmix * 0.58f) * vactrol;
+            const float wet_w = (0.28f + 1.05f * p_cmix);
             flt_in_l = ca_l * dry_w + cb_l * wet_w;
             flt_in_r = ca_r * dry_w + cb_r * wet_w;
         } else if (topology == 1) {
             // 02 REESE / SWARM: Full-throttle Berghain Analog Swarm + Parallel Corpus Halo!
-            flt_in_l = ca_l * vactrol * 1.05f + cb_l * p_cmix * 0.85f;
-            flt_in_r = ca_r * vactrol * 1.05f + cb_r * p_cmix * 0.85f;
+            flt_in_l = ca_l * vactrol * 1.15f + cb_l * p_cmix * 0.80f;
+            flt_in_r = ca_r * vactrol * 1.15f + cb_r * p_cmix * 0.80f;
         } else if (topology == 2) {
             // 03 ACID / LPG: Screaming Hard-Sync + Wavefolder slammed into Vactrol LPG Ladder!
-            const float hot = 1.0f + p_cmix * 1.6f;
-            flt_in_l = std::tanh(ca_l * hot) * vactrol + cb_l * p_cmix * 0.35f;
-            flt_in_r = std::tanh(ca_r * hot) * vactrol + cb_r * p_cmix * 0.35f;
+            const float hot = 1.15f + p_cmix * 1.5f;
+            flt_in_l = std::tanh(ca_l * hot) * vactrol + cb_l * p_cmix * 0.42f;
+            flt_in_r = std::tanh(ca_r * hot) * vactrol + cb_r * p_cmix * 0.42f;
         } else {
             // 04 CHAOS MONOLITH: Saturated Swarm + Dense Resonant Industrial Corpus!
-            flt_in_l = std::tanh((ca_l * (0.65f * vactrol) + cb_l * (0.45f + 0.95f * p_cmix)) * 1.35f);
-            flt_in_r = std::tanh((ca_r * (0.65f * vactrol) + cb_r * (0.45f + 0.95f * p_cmix)) * 1.35f);
+            flt_in_l = std::tanh((ca_l * (0.78f * vactrol) + cb_l * (0.50f + 0.90f * p_cmix)) * 1.35f);
+            flt_in_r = std::tanh((ca_r * (0.78f * vactrol) + cb_r * (0.50f + 0.90f * p_cmix)) * 1.35f);
         }
 
         // ------------------------------------------------------------------
         // 6. Per-Voice 4-Pole (24 dB/oct) Saturating Liquid-ODE Transistor Ladder!
-        //    (Zero-delay feedback + tanh inside every pole + bass compensation!)
+        //    (Zero-delay feedback + tanh inside every pole + full sub-bass comp!)
         // ------------------------------------------------------------------
         const float env_amt = (topology == 2) ? (0.72f * vactrol + 0.30f * m_flt_env) : (0.34f * vactrol + 0.24f * m_flt_env);
         const float cut_u = std::clamp(p_cut * 0.78f + env_amt * (0.24f + 0.56f * p_cut)
@@ -556,16 +562,16 @@ public:
         const float G3  = G2 * G;
         const float G4  = G2 * G2;
 
-        // Resonance k_res: 0 .. 3.72 (musically self-oscillating near 3.72, never diverges!)
+        // Resonance k_res: 0 .. 3.70 with FULL DC/sub-bass passband preservation!
         const float k_res = p_drive * p_drive * (topology == 2 ? 3.68f : 3.45f);
-        const float drv   = 1.0f + p_drive * 2.6f;
-        const float bass_comp = 1.0f + 0.42f * k_res; // Preserves thunderous Berlin sub-bass at high Resonance!
+        const float drv   = 1.25f + p_drive * 2.8f;
+        const float bass_comp = 1.0f + 0.94f * k_res; // 100% preserves 40-120 Hz club sub at high Resonance!
 
         auto process_ladder_4p = [&](float x, float s[4]) noexcept -> float {
             const float xin = std::tanh(x * drv) * (bass_comp / std::tanh(drv));
             const float S = G3 * s[0] + G2 * s[1] + G * s[2] + s[3];
             const float u = (xin - k_res * S) / (1.0f + k_res * G4);
-            float y = std::tanh(u); // Transistor input core nonlinearity!
+            float y = std::tanh(u * 1.15f); // Fat warm transistor input core!
             for (int st = 0; st < 4; ++st) {
                 const float v = (y - s[st]) * G;
                 y = v + s[st];
@@ -574,12 +580,14 @@ public:
             return y;
         };
 
-        const float yl = process_ladder_4p(flt_in_l, m_lad_l);
-        const float yr = process_ladder_4p(flt_in_r, m_lad_r);
+        // Add subtle post-ladder pure sub-chest reinforcement so high-resonance sweeps still rattle the floor!
+        const float sub_floor = sub_wave * vactrol * (0.14f + 0.14f * p_drive);
+        const float yl = process_ladder_4p(flt_in_l, m_lad_l) + sub_floor;
+        const float yr = process_ladder_4p(flt_in_r, m_lad_r) + sub_floor;
 
         // Vactrol VCA coupling (in Acid/LPG mode makes notes bounce optically!)
         const float vca = (topology == 2) ? (0.10f + 0.90f * vactrol) : 1.0f;
-        const float gain = vca * (0.36f + 0.64f * m_vel) * 0.46f;
+        const float gain = vca * (0.42f + 0.58f * m_vel) * 0.68f;
         m_last_lpg = std::min(1.0f, 0.5f * (std::abs(yl) + std::abs(yr)) * vca);
 
         // Stereo voice positioning + Lorenz Z drift
@@ -636,6 +644,7 @@ public:
         m_w = 0;
         m_ch_phi = 0.0f;
         m_lp_l = m_lp_r = 0.0f;
+        m_chest_l = m_chest_r = 0.0f;
     }
 
     inline void process_sample(float in_l, float in_r, float stage_amt,
@@ -680,10 +689,16 @@ public:
         const float mix_l = in_l * (1.0f - chorus_w * 0.35f) + ch_l * chorus_w + m_lp_l * space_w;
         const float mix_r = in_r * (1.0f - chorus_w * 0.35f) + ch_r * chorus_w + m_lp_r * space_w;
 
-        // ZERFALL Berlin Analog Tape Console Warmth
-        const float sat = 1.0f + amt * 0.95f;
-        out_l = std::tanh(mix_l * sat) / std::tanh(sat);
-        out_r = std::tanh(mix_r * sat) / std::tanh(sat);
+        // Warm Berlin Analog Low-End Chest Shelf (+3.2 dB below 150 Hz) + ZERFALL Transformer Drive!
+        const float c_chest = 1.0f - std::exp(-kTwoPi * 155.0f / static_cast<float>(m_sr));
+        m_chest_l += c_chest * (mix_l - m_chest_l);
+        m_chest_r += c_chest * (mix_r - m_chest_r);
+        const float fat_l = mix_l + 0.45f * m_chest_l;
+        const float fat_r = mix_r + 0.45f * m_chest_r;
+
+        const float sat = 1.35f + amt * 1.15f;
+        out_l = std::tanh(fat_l * sat) / std::tanh(sat) * 1.12f;
+        out_r = std::tanh(fat_r * sat) / std::tanh(sat) * 1.12f;
     }
 
 private:
@@ -692,6 +707,7 @@ private:
     float m_buf_r[32768]{};
     int m_w{0};
     float m_ch_phi{0.0f}, m_lp_l{0.0f}, m_lp_r{0.0f};
+    float m_chest_l{0.0f}, m_chest_r{0.0f};
 };
 
 // ============================================================================
