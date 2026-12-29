@@ -132,20 +132,22 @@ public:
         m_bow_rel_coeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.060f * m_sr));
         m_dc_r = std::exp(-6.2831853f * 14.0f / m_sr);
 
-        // 3 tuned stereo acoustic modal body resonators (Wood Cavity / Bridge / Upper Plate)
-        m_body_l[0].set(162.0f, 5.2f, m_sr); m_body_r[0].set(171.0f, 5.2f, m_sr);
-        m_body_l[1].set(418.0f, 6.0f, m_sr); m_body_r[1].set(439.0f, 6.0f, m_sr);
-        m_body_l[2].set(1160.0f, 4.8f, m_sr); m_body_r[2].set(1235.0f, 4.8f, m_sr);
+        // 4 tuned stereo acoustic modal body resonators (Sub-Air Cavity / Main Wood / Bridge Plate / Shimmer)
+        m_body_l[0].set(118.0f, 4.2f, m_sr);  m_body_r[0].set(126.0f, 4.2f, m_sr);
+        m_body_l[1].set(272.0f, 5.8f, m_sr);  m_body_r[1].set(289.0f, 5.8f, m_sr);
+        m_body_l[2].set(635.0f, 6.4f, m_sr);  m_body_r[2].set(678.0f, 6.4f, m_sr);
+        m_body_l[3].set(1740.0f, 5.0f, m_sr); m_body_r[3].set(1870.0f, 5.0f, m_sr);
     }
 
     void reset() noexcept {
         for (auto &v : m_voices) {
             v = Voice{};
         }
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             m_body_l[i].reset();
             m_body_r[i].reset();
         }
+        m_tone_lp_l = m_tone_lp_r = 0.0f;
         m_age = 0;
         m_pitch_bend_semi = 0.0f;
         m_mod_wheel = 0.0f;
@@ -295,9 +297,14 @@ public:
         // 1-pole LP coefficient: 0% damp -> 0.94 (bright steel), 100% damp -> 0.07 (warm felt/nylon)
         const float lp_a = std::clamp(0.94f - eff_damp * 0.87f, 0.06f, 0.95f);
 
-        // Stiffness dispersion allpass coefficient (strong in METALLIC, subtle via BODY)
-        const float stiff_base = (topo == 2) ? (0.36f + body * 0.44f) : (body * 0.22f);
-        const float disp_c = std::clamp(stiff_base, 0.0f, 0.82f);
+        // Stiffness dispersion allpass coefficient (dramatically responsive via P5 MODAL BODY!)
+        const float body_c = std::clamp(body, 0.0f, 1.0f);
+        const float stiff_base = (topo == 2) ? (0.34f + body_c * 0.52f) : (body_c * body_c * 0.54f);
+        const float disp_c = std::clamp(stiff_base, 0.0f, 0.86f);
+
+        // Live Pickup-Position ratio along string (0.04 = razor bridge twang .. 0.50 = hollow center harmonics!)
+        const float pick_c = std::clamp(pick_pos, 0.0f, 1.0f);
+        const float pickup_ratio = 0.04f + pick_c * 0.46f;
 
         // Pitch-independent T60 decay calculation (so high notes don't vanish 10x faster than bass!)
         const float t60_sec = 0.14f * std::pow(55.0f, std::clamp(decay, 0.0f, 1.0f)); // 0.14s .. 7.7s
@@ -381,18 +388,18 @@ public:
             // creates authentic self-sustained bowed string oscillation!
             float bow_inj_l = 0.0f, bow_inj_r = 0.0f;
             if (topo == 3) {
-                const float tgt_bow = (v.gate && !v.panic_fade) ? (v.vel * (0.40f + 0.60f * mod_exc)) : 0.0f;
+                const float tgt_bow = (v.gate && !v.panic_fade) ? (v.vel * (0.20f + 0.85f * mod_exc)) : 0.0f;
                 const float bc = (tgt_bow > v.bow_env) ? m_bow_atk_coeff : m_bow_rel_coeff;
                 v.bow_env += bc * (tgt_bow - v.bow_env);
                 if (v.bow_env > 0.0005f) {
-                    const float bow_v = 0.54f + 0.24f * mod_exc;
+                    const float bow_v = 0.44f + 0.46f * mod_exc;
                     const float vrel_l = bow_v - wl * 1.15f;
                     const float vrel_r = bow_v - wr * 1.15f;
                     const float fric_l = vrel_l * std::exp(-5.0f * vrel_l * vrel_l);
                     const float fric_r = vrel_r * std::exp(-5.0f * vrel_r * vrel_r);
-                    // Subtle rosin micro-texture noise seeds Helmholtz lock smoothly
-                    const float rosin = rand_bipolar() * 0.018f;
-                    const float gain_b = v.bow_env * (0.34f + 0.24f * pick_pos);
+                    // Rosin micro-texture + wide bow force sweep across P1 EXCITER & P3 PICK
+                    const float rosin = rand_bipolar() * (0.008f + 0.028f * mod_exc);
+                    const float gain_b = v.bow_env * (0.22f + 0.44f * (1.0f - pick_c * 0.65f));
                     const float raw_bl = (fric_l + rosin) * gain_b;
                     const float raw_br = (fric_r + rosin * 0.72f) * gain_b;
                     // Highpass bow injection so stick-slip never injects DC into the waveguide!
@@ -409,16 +416,26 @@ public:
 
             v.delay_l[v.wr] = (std::abs(next_l) < 1e-18f) ? 0.0f : next_l;
             v.delay_r[v.wr] = (std::abs(next_r) < 1e-18f) ? 0.0f : next_r;
+
+            // Real-time Moving Magnetic Pickup Comb Tap along the vibrating string!
+            // Sweeping P3 PICK POSITION dynamically shifts harmonic cancellations LIVE even on held notes!
+            const float tap_dl = std::clamp(dl * pickup_ratio, 1.5f, dl - 1.0f);
+            const float tap_dr = std::clamp(dr * pickup_ratio, 1.5f, dr - 1.0f);
+            const float pk_l = read_cubic(v.delay_l, v.wr, tap_dl);
+            const float pk_r = read_cubic(v.delay_r, v.wr, tap_dr);
+            const float picked_l = (wl - pk_l * 0.78f) * 0.72f;
+            const float picked_r = (wr - pk_r * 0.78f) * 0.72f;
+
             v.wr = (v.wr + 1u) & kDelayMask;
 
             // Output DC blocker OUTSIDE the resonant loop (zero pitch-shift phase lead!)
-            const float dcl = wl - v.dc_xl + m_dc_r * v.dc_yl;
-            v.dc_xl = wl; v.dc_yl = dcl;
-            const float dcr = wr - v.dc_xr + m_dc_r * v.dc_yr;
-            v.dc_xr = wr; v.dc_yr = dcr;
+            const float dcl = picked_l - v.dc_xl + m_dc_r * v.dc_yl;
+            v.dc_xl = picked_l; v.dc_yl = dcl;
+            const float dcr = picked_r - v.dc_xr + m_dc_r * v.dc_yr;
+            v.dc_xr = picked_r; v.dc_yr = dcr;
 
-            const float sl = dcl * v.out_env * 0.56f;
-            const float sr = dcr * v.out_env * 0.56f;
+            const float sl = dcl * v.out_env * 0.62f;
+            const float sr = dcr * v.out_env * 0.62f;
             sum_l += sl;
             sum_r += sr;
 
@@ -429,18 +446,33 @@ public:
             }
         }
 
-        // Shared 3-Mode Stereo Acoustic Modal Body (Wood Cavity / Bridge / Upper Plate)
-        const float body_amt = std::clamp(body, 0.0f, 1.0f);
-        if (body_amt > 0.002f) {
-            const float bm_l = m_body_l[0].process_bp(sum_l) * 0.52f
-                             + m_body_l[1].process_bp(sum_l) * 0.36f
-                             + m_body_l[2].process_bp(sum_l) * 0.24f;
-            const float bm_r = m_body_r[0].process_bp(sum_r) * 0.52f
-                             + m_body_r[1].process_bp(sum_r) * 0.36f
-                             + m_body_r[2].process_bp(sum_r) * 0.24f;
-            const float bw = body_amt * 0.72f;
-            sum_l += bm_l * bw;
-            sum_r += bm_r * bw;
+        // Live P1 EXCITER TONE post-string dynamic brightness / air contour (makes P1 dramatic even live!)
+        {
+            const float fc_tone = 380.0f * std::pow(45.0f, mod_exc); // 380 Hz (warm muted) .. 17 kHz (open steel!)
+            const float a_t = std::clamp(1.0f - std::exp(-6.2831853f * std::min(fc_tone, m_sr * 0.44f) / m_sr), 0.01f, 0.99f);
+            m_tone_lp_l += a_t * (sum_l - m_tone_lp_l);
+            m_tone_lp_r += a_t * (sum_r - m_tone_lp_r);
+            // Smoothly morph from warm LP body (<0.5) to crisp presence boost (>0.5)
+            const float hi_boost = std::max(0.0f, mod_exc - 0.55f) * 1.15f;
+            sum_l = m_tone_lp_l + (sum_l - m_tone_lp_l) * hi_boost;
+            sum_r = m_tone_lp_r + (sum_r - m_tone_lp_r) * hi_boost;
+        }
+
+        // Shared 4-Mode Stereo Acoustic Modal Body (Dramatic 0% Naked String -> 100% Deep Resonant Chamber!)
+        if (body_c > 0.002f) {
+            const float bm_l = m_body_l[0].process_bp(sum_l) * 0.95f
+                             + m_body_l[1].process_bp(sum_l) * 0.85f
+                             + m_body_l[2].process_bp(sum_l) * 0.65f
+                             + m_body_l[3].process_bp(sum_l) * 0.45f;
+            const float bm_r = m_body_r[0].process_bp(sum_r) * 0.95f
+                             + m_body_r[1].process_bp(sum_r) * 0.85f
+                             + m_body_r[2].process_bp(sum_r) * 0.65f
+                             + m_body_r[3].process_bp(sum_r) * 0.45f;
+            // Smooth dry/body cross-blend so 100% BODY feels like a massive physical instrument body!
+            const float dry_w = 1.0f - body_c * 0.38f;
+            const float body_w = body_c * (1.25f + 0.85f * body_c);
+            sum_l = sum_l * dry_w + bm_l * body_w;
+            sum_r = sum_r * dry_w + bm_r * body_w;
         }
 
         // Stereo Mid/Side Width + Warm Analog Tape Console Saturation
@@ -632,11 +664,12 @@ private:
             return;
         }
 
-        // Synthesize topology-specific waveguide excitation burst
-        const float bright_a = (topo == 1) ? (0.06f + eff_exc * 0.40f)  // Mallet: warm woody body
-                             : (topo == 2) ? (0.35f + eff_exc * 0.64f)  // Metallic: sharp harmonic burst
-                                           : (0.14f + eff_exc * 0.82f); // Plucked: natural plectrum
-        float lp_l = 0.0f, lp_r = 0.0f;
+        // Synthesize topology-specific waveguide excitation burst with WIDE exponential P1 EXCITER sweep!
+        const float exc_fc = (topo == 1) ? (120.0f * std::pow(55.0f, eff_exc))   // Mallet: 120 Hz felt -> 6.6 kHz hard wood
+                           : (topo == 2) ? (240.0f * std::pow(75.0f, eff_exc))   // Metallic: 240 Hz dull -> 18 kHz razor steel
+                                         : (110.0f * std::pow(160.0f, eff_exc)); // Plucked: 110 Hz thumb -> 17.6 kHz plectrum
+        const float bright_a = std::clamp(1.0f - std::exp(-6.2831853f * std::min(exc_fc, m_sr * 0.44f) / m_sr), 0.012f, 0.99f);
+        float lp1_l = 0.0f, lp1_r = 0.0f, lp2_l = 0.0f, lp2_r = 0.0f;
         float mean_l = 0.0f, mean_r = 0.0f;
 
         std::array<float, kDelayMax> tmp_l{}, tmp_r{};
@@ -644,32 +677,38 @@ private:
             const float u = static_cast<float>(i) / static_cast<float>(fill_n);
             float xl = 0.0f, xr = 0.0f;
             if (topo == 1) {
-                // MALLET: Bandlimited raised-sine impact + subtle wooden noise grain
-                const float pulse = std::sin(3.14159265f * std::min(1.0f, u * (1.8f + eff_exc * 3.0f)));
-                const float wood = (u < 0.45f) ? (pulse * pulse * (1.0f - u * 1.4f)) : 0.0f;
-                const float n1 = rand_bipolar() * (0.28f + 0.35f * eff_exc);
-                const float n2 = n1 * (1.0f - stereo_mix) + rand_bipolar() * stereo_mix * (0.28f + 0.35f * eff_exc);
-                xl = (wood * 0.85f + n1 * (1.0f - u)) * vel;
-                xr = (wood * 0.85f + n2 * (1.0f - u)) * vel;
+                // MALLET: Bandlimited raised-sine impact + woody grain
+                const float pulse = std::sin(3.14159265f * std::min(1.0f, u * (1.4f + eff_exc * 4.5f)));
+                const float wood = (u < 0.50f) ? (pulse * pulse * (1.0f - u * 1.2f)) : 0.0f;
+                const float n1 = rand_bipolar() * (0.12f + 0.55f * eff_exc);
+                const float n2 = n1 * (1.0f - stereo_mix) + rand_bipolar() * stereo_mix * (0.12f + 0.55f * eff_exc);
+                xl = (wood * 0.92f + n1 * (1.0f - u)) * vel;
+                xr = (wood * 0.92f + n2 * (1.0f - u)) * vel;
             } else if (topo == 2) {
                 // METALLIC: Crisp plectrum + odd-harmonic clang ping
                 const float n1 = rand_bipolar();
                 const float n2 = n1 * (1.0f - stereo_mix) + rand_bipolar() * stereo_mix;
-                const float clang = std::sin(6.2831853f * u * (2.756f + pick_pos * 4.0f)) * std::exp(-u * 3.5f);
-                xl = (n1 * 0.65f + clang * 0.45f) * vel;
-                xr = (n2 * 0.65f - clang * 0.45f) * vel;
+                const float clang = std::sin(6.2831853f * u * (2.756f + pick_pos * 5.2f)) * std::exp(-u * 3.0f);
+                xl = (n1 * (0.45f + 0.45f * eff_exc) + clang * 0.58f) * vel;
+                xr = (n2 * (0.45f + 0.45f * eff_exc) - clang * 0.58f) * vel;
             } else {
-                // PLUCKED: Classic Karplus plectrum burst
+                // PLUCKED: Classic Karplus plectrum burst + soft thumb fundamental at low EXCITER
                 const float n1 = rand_bipolar();
                 const float n2 = n1 * (1.0f - stereo_mix) + rand_bipolar() * stereo_mix;
-                xl = n1 * vel;
-                xr = n2 * vel;
+                const float thumb = std::sin(6.2831853f * u) * (1.0f - eff_exc) * 0.65f;
+                xl = (n1 * (0.40f + 0.70f * eff_exc) + thumb) * vel;
+                xr = (n2 * (0.40f + 0.70f * eff_exc) + thumb) * vel;
             }
 
-            lp_l += bright_a * (xl - lp_l);
-            lp_r += bright_a * (xr - lp_r);
-            tmp_l[i] = lp_l * 0.82f;
-            tmp_r[i] = lp_r * 0.82f;
+            // 2-pole cascaded exciter filter -> dramatic muted-felt (0%) to laser-bright (100%) range!
+            lp1_l += bright_a * (xl - lp1_l);
+            lp2_l += bright_a * (lp1_l - lp2_l);
+            lp1_r += bright_a * (xr - lp1_r);
+            lp2_r += bright_a * (lp1_r - lp2_r);
+            // Compensate filter energy loss gently at low EXCITER so muted notes keep punchy volume!
+            const float exc_gain = 0.85f + (1.0f - eff_exc) * 0.55f;
+            tmp_l[i] = lp2_l * exc_gain;
+            tmp_r[i] = lp2_r * exc_gain;
             mean_l += tmp_l[i];
             mean_r += tmp_r[i];
         }
@@ -683,13 +722,14 @@ private:
             tmp_r[i] -= mean_r;
         }
 
-        // Authentic Pick-Position Comb Notch Filter: y[i] = x[i] - 0.70 * x[i - pick_off]
-        const float p_ratio = 0.06f + std::clamp(pick_pos, 0.0f, 1.0f) * 0.44f; // 6%..50% of string length
+        // Dramatic Authentic Pick-Position Comb Notch: y[i] = x[i] - 0.94 * x[i - pick_off]
+        // 3% (razor bridge twang) .. 50% (deep hollow odd-harmonic harp/clarinet!)
+        const float p_ratio = 0.03f + std::clamp(pick_pos, 0.0f, 1.0f) * 0.47f;
         const uint32_t pick_off = std::max(1u, static_cast<uint32_t>(static_cast<float>(period) * p_ratio));
         if (pick_off < fill_n) {
             for (uint32_t i = fill_n - 1u; i >= pick_off; --i) {
-                tmp_l[i] -= tmp_l[i - pick_off] * 0.70f;
-                tmp_r[i] -= tmp_r[i - pick_off] * 0.70f;
+                tmp_l[i] -= tmp_l[i - pick_off] * 0.94f;
+                tmp_r[i] -= tmp_r[i - pick_off] * 0.94f;
             }
         }
 
@@ -714,8 +754,9 @@ private:
     uint32_t m_age{0};
     uint32_t m_rng{0x51A7E91Du};
     std::array<Voice, kMaxVoices> m_voices{};
-    ModalSvfBand m_body_l[3]{};
-    ModalSvfBand m_body_r[3]{};
+    ModalSvfBand m_body_l[4]{};
+    ModalSvfBand m_body_r[4]{};
+    float m_tone_lp_l{0.0f}, m_tone_lp_r{0.0f};
 
     // UI Audition Test-Chord Arpeggiator
     int m_test_notes[4]{50, 57, 60, 64};

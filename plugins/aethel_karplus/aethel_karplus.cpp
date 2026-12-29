@@ -180,7 +180,7 @@ bool kp_param_value_to_text(const clap_plugin_t *, clap_id param_id, double valu
     if (param_id == pid_TOPOLOGY) {
         std::snprintf(buf, sz, "%s", kTopologyLabels[std::clamp(static_cast<int>(std::round(v)), 0, 3)]);
     } else if (param_id == pid_PICK_POS) {
-        std::snprintf(buf, sz, "%.0f %%", (6.0f + v * 44.0f));
+        std::snprintf(buf, sz, "%.0f %%", (3.0f + v * 47.0f));
     } else {
         std::snprintf(buf, sz, "%.0f %%", v * 100.0f);
     }
@@ -195,7 +195,7 @@ bool kp_param_text_to_value(const clap_plugin_t *, clap_id param_id, const char 
     if (param_id == pid_TOPOLOGY) {
         *value = clamp_param(param_id, raw);
     } else if (param_id == pid_PICK_POS) {
-        *value = clamp_param(param_id, (raw > 1.0) ? ((raw - 6.0) / 44.0) : raw);
+        *value = clamp_param(param_id, (raw > 1.0) ? ((raw - 3.0) / 47.0) : raw);
     } else {
         *value = clamp_param(param_id, (raw > 1.0) ? (raw * 0.01) : raw);
     }
