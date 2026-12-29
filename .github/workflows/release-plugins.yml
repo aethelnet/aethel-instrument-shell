@@ -1,4 +1,4 @@
-name: Cross-Platform DAW Plugin Suite Release (P01 Liquid ODE + P02 RESONANZ + P03 ZERFALL)
+name: Cross-Platform DAW Plugin Suite Release (P01-P06 + S01 KARPLUS)
 
 on:
   push:
@@ -29,7 +29,7 @@ jobs:
           git clone --depth 1 https://github.com/free-audio/clap-wrapper.git third_party/clap-wrapper
           git clone --depth 1 --branch v3.8.0_build_66 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git third_party/vst3sdk
 
-      - name: Run DSP & Parameter Matrix Verification (Shell + ODE + RESONANZ + ZERFALL)
+      - name: Run DSP & Parameter Matrix Verification (All 9 Suites)
         run: |
           g++ -O2 -std=c++20 -Iinclude -I. tests/test_dsp_shell.cpp -o test_dsp_shell && ./test_dsp_shell
           g++ -O2 -std=c++20 -Iinclude -I. tests/test_liquid_ode_plugin.cpp -o test_liquid_ode_plugin && ./test_liquid_ode_plugin
@@ -38,6 +38,8 @@ jobs:
           g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_cad_baukasten_v2.cpp -o test_cad_baukasten_v2 && ./test_cad_baukasten_v2
           g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_meter_plugin.cpp -o test_meter_plugin && ./test_meter_plugin
           g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_prep_plugin.cpp -o test_prep_plugin && ./test_prep_plugin
+          g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_ode_comp_plugin.cpp -o test_ode_comp_plugin && ./test_ode_comp_plugin
+          g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_karplus_plugin.cpp -o test_karplus_plugin && ./test_karplus_plugin
 
       - name: Configure & Build Linux Plugins
         run: |
@@ -46,12 +48,12 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-linux-plugins \
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 aethel_ode_comp_all aethel_ode_comp_lv2 aethel_karplus_all aethel_karplus_lv2 --parallel
 
       - name: Package Linux Release ZIPs
         run: |
           ASSETS="build-linux-plugins/plugins/assets"
-          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2" "Aethel-PREP|Aethel PREP|aethel_prep.lv2"; do
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2" "Aethel-PREP|Aethel PREP|aethel_prep.lv2" "Aethel-ODE-COMP|Aethel ODE COMP|aethel_ode_comp.lv2" "Aethel-KARPLUS|Aethel KARPLUS|aethel_karplus.lv2"; do
             IFS="|" read -r slug prod lv2 <<< "$pair"
             STAGE="dist/${slug}-Linux-x64"
             mkdir -p "$STAGE/VST3" "$STAGE/CLAP" "$STAGE/LV2"
@@ -59,7 +61,7 @@ jobs:
             cp "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
             cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
             cat <<EOF > "$STAGE/README_INSTALL.txt"
-          ${prod} v1.1 — Linux x64 (VST3 / CLAP / LV2)
+          ${prod} v1.2 — Linux x64 (VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -102,7 +104,7 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON `
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-win-plugins --config Release `
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 aethel_ode_comp_all aethel_ode_comp_lv2 aethel_karplus_all aethel_karplus_lv2 --parallel
 
       - name: Package Windows Release ZIPs
         run: |
@@ -111,7 +113,9 @@ jobs:
             @{ slug = "Aethel-RESONANZ";   prod = "Aethel RESONANZ";   lv2 = "aethel_resonanz.lv2" },
             @{ slug = "Aethel-ZERFALL";    prod = "Aethel ZERFALL";    lv2 = "aethel_zerfall.lv2" },
             @{ slug = "Aethel-METER";      prod = "Aethel METER";      lv2 = "aethel_meter.lv2" },
-            @{ slug = "Aethel-PREP";       prod = "Aethel PREP";       lv2 = "aethel_prep.lv2" }
+            @{ slug = "Aethel-PREP";       prod = "Aethel PREP";       lv2 = "aethel_prep.lv2" },
+            @{ slug = "Aethel-ODE-COMP";   prod = "Aethel ODE COMP";   lv2 = "aethel_ode_comp.lv2" },
+            @{ slug = "Aethel-KARPLUS";    prod = "Aethel KARPLUS";    lv2 = "aethel_karplus.lv2" }
           )
           foreach ($p in $pairs) {
             $stage = "dist\$($p.slug)-Windows-x64"
@@ -123,7 +127,7 @@ jobs:
             $lv2 = Get-ChildItem -Path "build-win-plugins\plugins\assets" -Recurse -Directory -Filter $p.lv2 | Select-Object -First 1
             Copy-Item -Recurse $lv2.FullName "$stage\LV2\"
             @"
-          $($p.prod) v1.1 — Windows x64 (VST3 / CLAP / LV2)
+          $($p.prod) v1.2 — Windows x64 (VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -154,7 +158,7 @@ jobs:
           git clone --depth 1 --branch v3.8.0_build_66 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git third_party/vst3sdk
           git clone --depth 1 --branch AudioUnitSDK-1.1.0 https://github.com/apple/AudioUnitSDK.git third_party/AudioUnitSDK
 
-      - name: Run DSP & Parameter Matrix Verification (Shell + ODE + RESONANZ + ZERFALL)
+      - name: Run DSP & Parameter Matrix Verification (All 9 Suites)
         run: |
           clang++ -O2 -std=c++20 -Iinclude -I. tests/test_dsp_shell.cpp -o test_dsp_shell && ./test_dsp_shell
           clang++ -O2 -std=c++20 -Iinclude -I. tests/test_liquid_ode_plugin.cpp -o test_liquid_ode_plugin && ./test_liquid_ode_plugin
@@ -163,6 +167,8 @@ jobs:
           clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_cad_baukasten_v2.cpp -o test_cad_baukasten_v2 && ./test_cad_baukasten_v2
           clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_meter_plugin.cpp -o test_meter_plugin && ./test_meter_plugin
           clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_prep_plugin.cpp -o test_prep_plugin && ./test_prep_plugin
+          clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_ode_comp_plugin.cpp -o test_ode_comp_plugin && ./test_ode_comp_plugin
+          clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_karplus_plugin.cpp -o test_karplus_plugin && ./test_karplus_plugin
 
       - name: Configure & Build macOS Universal Plugins (AUv2 + VST3 + CLAP + LV2)
         run: |
@@ -173,13 +179,13 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-mac-plugins \
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 aethel_ode_comp_all aethel_ode_comp_lv2 aethel_karplus_all aethel_karplus_lv2 --parallel
 
       - name: Ad-Hoc Sign & Package macOS Universal Release ZIPs
         run: |
           ASSETS="build-mac-plugins/plugins/assets"
           ls -la "$ASSETS"
-          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2" "Aethel-PREP|Aethel PREP|aethel_prep.lv2"; do
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2" "Aethel-PREP|Aethel PREP|aethel_prep.lv2" "Aethel-ODE-COMP|Aethel ODE COMP|aethel_ode_comp.lv2" "Aethel-KARPLUS|Aethel KARPLUS|aethel_karplus.lv2"; do
             IFS="|" read -r slug prod lv2 <<< "$pair"
             for ext in component vst3 clap; do
               if [ -e "$ASSETS/${prod}.${ext}" ]; then
@@ -198,7 +204,7 @@ jobs:
             [ -e "$ASSETS/${prod}.clap" ]      && cp -r "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
             [ -e "$ASSETS/${lv2}" ]            && cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
             cat <<EOF > "$STAGE/README_INSTALL.txt"
-          ${prod} v1.1 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
+          ${prod} v1.2 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -229,7 +235,7 @@ jobs:
         with:
           path: artifacts
 
-      - name: Assemble Public Free Release (P01+P02) & Private Store Bundle (P03 ZERFALL)
+      - name: Assemble Public Free Release (P01+P02+P04) & Private Flagship Store Bundle (P03+P05+P06+S01)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -240,21 +246,25 @@ jobs:
           cp artifacts/*/Aethel-METER-*.zip public-release/
           cp artifacts/*/Aethel-ZERFALL-*.zip paid-store/
           cp artifacts/*/Aethel-PREP-*.zip paid-store/
+          cp artifacts/*/Aethel-ODE-COMP-*.zip paid-store/
+          cp artifacts/*/Aethel-KARPLUS-*.zip paid-store/
           (cd public-release && zip -r Aethel-Liquid-ODE-All-Platforms.zip Aethel-Liquid-ODE-*.zip)
           (cd public-release && zip -r Aethel-RESONANZ-All-Platforms.zip Aethel-RESONANZ-*.zip)
           (cd public-release && zip -r Aethel-METER-All-Platforms.zip Aethel-METER-*.zip)
           (cd public-release && zip -r Aethel-Lab-Free-Suite-P01-P02-P04-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip Aethel-METER-*.zip)
           (cd paid-store && zip -r Aethel-ZERFALL-All-Platforms.zip Aethel-ZERFALL-*.zip)
           (cd paid-store && zip -r Aethel-PREP-All-Platforms.zip Aethel-PREP-*.zip)
+          (cd paid-store && zip -r Aethel-ODE-COMP-All-Platforms.zip Aethel-ODE-COMP-*.zip)
+          (cd paid-store && zip -r Aethel-KARPLUS-All-Platforms.zip Aethel-KARPLUS-*.zip)
           gh release create "$TAG" public-release/*.zip \
             --repo "${{ github.repository }}" \
-            --title "Aethel Lab Launch Duo $TAG — P01 Liquid ODE + P02 RESONANZ (AUv2 / VST3 / CLAP / LV2)" \
-            --notes "Free & DRM-free release ($TAG): P01 Aethel Liquid ODE + P02 Aethel RESONANZ with Fluid Responsive Anti-Skeuomorphic CAD UI (zero bars, 2x/3x column breakpoint), 2x Subpixel HiDPI/SSAA, Dark Lab & Braun Atelier Light themes, and State-v2 DSP Shell persistence (M/S, HQ:2X, Bypass) — Linux x64, Windows x64, macOS Universal." \
+            --title "Aethel Lab Free Suite $TAG — P01 Liquid ODE + P02 RESONANZ + P04 METER (AUv2 / VST3 / CLAP / LV2)" \
+            --notes "Free & DRM-free release ($TAG): P01 Aethel Liquid ODE, P02 Aethel RESONANZ & P04 Aethel METER with Baukasten v2 Preset Browser + User Presets, Fluid Responsive Anti-Skeuomorphic CAD UI, 2x Subpixel HiDPI/SSAA, Dark Lab & Braun Atelier Light themes — Linux x64, Windows x64, macOS Universal." \
             --latest || gh release upload "$TAG" public-release/*.zip --repo "${{ github.repository }}" --clobber
 
-      - name: Upload P03 Aethel ZERFALL Store Package (Workflow Artifact Only — Not Public Release)
+      - name: Upload Paid Flagship Store Packages (Workflow Artifact Only — Not Public Release)
         uses: actions/upload-artifact@v4
         with:
-          name: Aethel-ZERFALL-Store-Upload-All-Platforms
+          name: Aethel-Paid-Flagships-Store-Upload-All-Platforms
           path: paid-store/*.zip
           retention-days: 30

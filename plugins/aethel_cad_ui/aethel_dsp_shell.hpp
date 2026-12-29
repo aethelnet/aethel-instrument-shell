@@ -83,15 +83,28 @@ private:
 
 class StereoDspShell {
 public:
+    static constexpr uint32_t kMaxDryDelay = 256;
+
     void set_base_sample_rate(double sr) noexcept {
         m_base_sr = (sr > 1.0 && std::isfinite(sr)) ? sr : 48000.0;
         m_byp_coeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.005f * static_cast<float>(m_base_sr)));
         reset();
     }
 
+    // Optional dry-path delay alignment (in base-rate samples) so lookahead plugins
+    // keep bit-exact phase alignment for DELTA (Wet - Dry) and click-free BYP crossfade!
+    void set_dry_delay(uint32_t samples) noexcept {
+        m_dry_delay = std::min(samples, kMaxDryDelay - 1u);
+    }
+
     void reset() noexcept {
         m_hb_l.reset();
         m_hb_r.reset();
+        for (uint32_t i = 0; i < kMaxDryDelay; ++i) {
+            m_dry_ring_l[i] = 0.0f;
+            m_dry_ring_r[i] = 0.0f;
+        }
+        m_dry_wr = 0;
         m_byp_mix = 0.0f;
         m_active_2x = false;
     }
@@ -160,15 +173,26 @@ public:
             run_routed(in_l, in_r, wet_l, wet_r);
         }
 
-        // 2. Click-free Bypass & Surgical Delta Listen (Delta = Wet - Dry)
+        // 2. Click-free Bypass & Surgical Delta Listen (Delta = Wet - Dry_aligned)
+        float dry_l = in_l;
+        float dry_r = in_r;
+        if (m_dry_delay > 0u) {
+            m_dry_ring_l[m_dry_wr] = in_l;
+            m_dry_ring_r[m_dry_wr] = in_r;
+            const uint32_t rd = (m_dry_wr + kMaxDryDelay - m_dry_delay) & (kMaxDryDelay - 1u);
+            dry_l = m_dry_ring_l[rd];
+            dry_r = m_dry_ring_r[rd];
+            m_dry_wr = (m_dry_wr + 1u) & (kMaxDryDelay - 1u);
+        }
+
         const float target_byp = bypass ? 1.0f : 0.0f;
         m_byp_mix += m_byp_coeff * (target_byp - m_byp_mix);
 
-        const float active_l = delta ? (wet_l - in_l) : wet_l;
-        const float active_r = delta ? (wet_r - in_r) : wet_r;
+        const float active_l = delta ? (wet_l - dry_l) : wet_l;
+        const float active_r = delta ? (wet_r - dry_r) : wet_r;
 
-        out_l = active_l + m_byp_mix * (in_l - active_l);
-        out_r = active_r + m_byp_mix * (in_r - active_r);
+        out_l = active_l + m_byp_mix * (dry_l - active_l);
+        out_r = active_r + m_byp_mix * (dry_r - active_r);
     }
 
 private:
@@ -176,6 +200,10 @@ private:
     float m_byp_coeff{0.00416f};
     float m_byp_mix{0.0f};
     bool m_active_2x{false};
+    uint32_t m_dry_delay{0};
+    uint32_t m_dry_wr{0};
+    float m_dry_ring_l[kMaxDryDelay]{};
+    float m_dry_ring_r[kMaxDryDelay]{};
     PolyphaseHalfband2x m_hb_l;
     PolyphaseHalfband2x m_hb_r;
 };

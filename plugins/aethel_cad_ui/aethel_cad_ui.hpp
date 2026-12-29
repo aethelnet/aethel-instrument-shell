@@ -101,6 +101,8 @@ struct PluginUiCallbacks {
     std::function<void(CadCanvas &canvas, Rect stage_rect, const Palette &pal, float time_sec)> draw_stage;
     aethel_dsp::ShellParams *shell_params{nullptr};
     std::function<bool(uint32_t new_w, uint32_t new_h)> on_resize_request;
+    std::function<void()> on_test_trigger; // Optional synth audition pluck/chord trigger
+    std::function<void()> on_panic;        // Optional synth all-notes-off panic
 };
 
 struct PluginUiSpec {
@@ -112,6 +114,8 @@ struct PluginUiSpec {
     Color accent{Color::hex(0xE04A2E)};  // Braun Signal Vermilion
     Color accent2{Color::hex(0x8FA8B8)}; // Oscilloscope Cold Steel
     bool default_light{false};           // True -> Braun Atelier Warm-Anodized Light theme
+    bool is_instrument{false};           // True -> Synth Shell mode (POLY/MONO/UNI, TEST, PANIC, L/R meters)
+    uint32_t latency_samples{0};         // Reported lookahead latency for footer badge
     std::vector<SliderSpec> sliders;
     ModeBarSpec mode_bar{};
     XyPadSpec xy_pad{};
@@ -235,7 +239,10 @@ public:
     }
 
     void render(float dt_sec = 0.033f) {
-        m_time_sec += std::clamp(dt_sec, 0.0f, 0.1f);
+        const float dt = std::clamp(dt_sec, 0.0f, 0.1f);
+        m_time_sec += dt;
+        m_test_flash_sec = std::max(0.0f, m_test_flash_sec - dt);
+        m_panic_flash_sec = std::max(0.0f, m_panic_flash_sec - dt);
         auto &c = m_canvas;
         const auto &p = m_pal;
 
@@ -749,7 +756,27 @@ private:
             apply_state(m_undo_stack[m_undo_idx]);
             return;
         }
-        if (m_cb.shell_params) {
+        if (m_spec.is_instrument) {
+            if (m_cb.shell_params && m_ub.routing.contains(x, y)) {
+                const int next = (m_cb.shell_params->routing.load(std::memory_order_relaxed) + 1) % 3;
+                m_cb.shell_params->routing.store(next, std::memory_order_relaxed);
+                return;
+            }
+            if (m_cb.shell_params && m_ub.hq.contains(x, y)) {
+                m_cb.shell_params->hq_2x.store(!m_cb.shell_params->hq_2x.load(std::memory_order_relaxed), std::memory_order_relaxed);
+                return;
+            }
+            if (m_ub.delta.contains(x, y) && m_cb.on_test_trigger) {
+                m_cb.on_test_trigger();
+                m_test_flash_sec = 0.28f;
+                return;
+            }
+            if (m_ub.bypass.contains(x, y) && m_cb.on_panic) {
+                m_cb.on_panic();
+                m_panic_flash_sec = 0.28f;
+                return;
+            }
+        } else if (m_cb.shell_params) {
             auto *sp = m_cb.shell_params;
             if (m_ub.routing.contains(x, y)) {
                 const int next = (sp->routing.load(std::memory_order_relaxed) + 1) % 3;
@@ -835,8 +862,8 @@ private:
             }
         };
 
-        draw_seg_meter(8.0f,  "IN",  pk_norm(m_smooth_in),  p.text_sec, m_smooth_in > 0.99f);
-        draw_seg_meter(16.5f, "OUT", pk_norm(m_smooth_out), p.text_pri, m_smooth_out > 0.99f);
+        draw_seg_meter(8.0f,  m_spec.is_instrument ? "L" : "IN",  pk_norm(m_smooth_in),  m_spec.is_instrument ? p.text_pri : p.text_sec, m_smooth_in > 0.99f);
+        draw_seg_meter(16.5f, m_spec.is_instrument ? "R" : "OUT", pk_norm(m_smooth_out), p.text_pri, m_smooth_out > 0.99f);
 
         static constexpr float kDbPos[5] = {0.0f, 0.50f, 0.75f, 0.875f, 1.0f};
         static constexpr const char *kDbLbl[5] = {"-48", "-24", "-12", "-6", "0"};
@@ -912,7 +939,7 @@ private:
         draw_ubtn(m_ub.undo, "UNDO", false, false, m_undo_idx > 0);
         draw_ubtn(m_ub.redo, "REDO", false, false, (m_undo_idx + 1u) < m_undo_stack.size());
 
-        // 4. Shared DSP Shell Controls: ST/MID/SIDE | HQ 1X/2X | DELTA | BYP | ZOOM
+        // 4. Shared DSP Shell Controls: Effect vs Synth Instrument mode
         int routing = 0;
         bool hq = false, delta = false, byp = false;
         if (m_cb.shell_params) {
@@ -921,11 +948,19 @@ private:
             delta = m_cb.shell_params->delta.load(std::memory_order_relaxed);
             byp = m_cb.shell_params->bypass.load(std::memory_order_relaxed);
         }
-        static constexpr const char *kRouteLbl[3] = {"CH:ST", "CH:MID", "CH:SID"};
-        draw_ubtn(m_ub.routing, kRouteLbl[std::clamp(routing, 0, 2)], routing != 0, false, m_cb.shell_params != nullptr);
-        draw_ubtn(m_ub.hq, hq ? "HQ:2X" : "HQ:1X", hq, false, m_cb.shell_params != nullptr);
-        draw_ubtn(m_ub.delta, "DELTA", delta, true, m_cb.shell_params != nullptr);
-        draw_ubtn(m_ub.bypass, "BYP", byp, true, m_cb.shell_params != nullptr);
+        if (m_spec.is_instrument) {
+            static constexpr const char *kVoiceLbl[3] = {"POLY8", "MONO", "UNI2"};
+            draw_ubtn(m_ub.routing, kVoiceLbl[std::clamp(routing, 0, 2)], routing != 0, false, m_cb.shell_params != nullptr);
+            draw_ubtn(m_ub.hq, hq ? "HQ:2X" : "HQ:1X", hq, false, m_cb.shell_params != nullptr);
+            draw_ubtn(m_ub.delta, "TEST", m_test_flash_sec > 0.0f, true, static_cast<bool>(m_cb.on_test_trigger));
+            draw_ubtn(m_ub.bypass, "PANIC", m_panic_flash_sec > 0.0f, true, static_cast<bool>(m_cb.on_panic));
+        } else {
+            static constexpr const char *kRouteLbl[3] = {"CH:ST", "CH:MID", "CH:SID"};
+            draw_ubtn(m_ub.routing, kRouteLbl[std::clamp(routing, 0, 2)], routing != 0, false, m_cb.shell_params != nullptr);
+            draw_ubtn(m_ub.hq, hq ? "HQ:2X" : "HQ:1X", hq, false, m_cb.shell_params != nullptr);
+            draw_ubtn(m_ub.delta, "DELTA", delta, true, m_cb.shell_params != nullptr);
+            draw_ubtn(m_ub.bypass, "BYP", byp, true, m_cb.shell_params != nullptr);
+        }
         draw_ubtn(m_ub.theme, m_light_theme ? "LT" : "DK", false, false, true);
 
         c.draw_hline(0.0f, u.w, u.bottom() - 1.0f, p.border);
@@ -971,7 +1006,7 @@ private:
         }
 
         // Subtle monitoring badge when DELTA or BYPASS is active so engineer never forgets!
-        if (m_cb.shell_params) {
+        if (!m_spec.is_instrument && m_cb.shell_params) {
             const bool byp = m_cb.shell_params->bypass.load(std::memory_order_relaxed);
             const bool del = m_cb.shell_params->delta.load(std::memory_order_relaxed);
             if (byp || del) {
@@ -1140,10 +1175,17 @@ private:
         if (m_ub.pre_prev.contains(x, y) || m_ub.pre_next.contains(x, y)) { std::snprintf(buf, sz, "PRESET STEP  /  CYCLE FACTORY AND SAVED USER PRESETS"); return; }
         if (m_ub.ab_a.contains(x, y) || m_ub.ab_b.contains(x, y) || m_ub.ab_copy.contains(x, y)) { std::snprintf(buf, sz, "A/B COMPARE  /  INSTANTLY AUDITION TWO PARAMETER SNAPSHOTS"); return; }
         if (m_ub.undo.contains(x, y) || m_ub.redo.contains(x, y)) { std::snprintf(buf, sz, "HISTORY  /  32-STEP PLUGIN UNDO / REDO STACK"); return; }
-        if (m_ub.routing.contains(x, y)) { std::snprintf(buf, sz, "MATRIX ROUTING  /  CYCLE STEREO (ST) / MID-ONLY / SIDE-ONLY"); return; }
-        if (m_ub.hq.contains(x, y)) { std::snprintf(buf, sz, "HQ:2X  /  ZERO-LATENCY 2X POLYPHASE IIR OVERSAMPLING (>60DB)"); return; }
-        if (m_ub.delta.contains(x, y)) { std::snprintf(buf, sz, "DELTA MONITOR  /  SOLO (WET - DRY) ADDED ARTIFACTS ONLY"); return; }
-        if (m_ub.bypass.contains(x, y)) { std::snprintf(buf, sz, "TRUE BYPASS  /  CLICK-FREE 5MS CROSSFADE TO DRY INPUT"); return; }
+        if (m_spec.is_instrument) {
+            if (m_ub.routing.contains(x, y)) { std::snprintf(buf, sz, "VOICE ALLOCATOR  /  CYCLE POLY 8 / MONO LEGATO / UNISON 2X"); return; }
+            if (m_ub.hq.contains(x, y)) { std::snprintf(buf, sz, "HQ:2X  /  2X OVERSAMPLED WAVEGUIDE & SATURATION"); return; }
+            if (m_ub.delta.contains(x, y)) { std::snprintf(buf, sz, "AUDITION TEST  /  TRIGGER MUSICAL CHORD DIRECTLY FROM UI"); return; }
+            if (m_ub.bypass.contains(x, y)) { std::snprintf(buf, sz, "ALL NOTES OFF  /  CLEAN 4MS VOICE FADE PANIC"); return; }
+        } else {
+            if (m_ub.routing.contains(x, y)) { std::snprintf(buf, sz, "MATRIX ROUTING  /  CYCLE STEREO (ST) / MID-ONLY / SIDE-ONLY"); return; }
+            if (m_ub.hq.contains(x, y)) { std::snprintf(buf, sz, "HQ:2X  /  ZERO-LATENCY 2X POLYPHASE IIR OVERSAMPLING (>60DB)"); return; }
+            if (m_ub.delta.contains(x, y)) { std::snprintf(buf, sz, "DELTA MONITOR  /  SOLO (WET - DRY) ADDED ARTIFACTS ONLY"); return; }
+            if (m_ub.bypass.contains(x, y)) { std::snprintf(buf, sz, "TRUE BYPASS  /  CLICK-FREE 5MS CROSSFADE TO DRY INPUT"); return; }
+        }
         if (m_ub.theme.contains(x, y)) { std::snprintf(buf, sz, "THEME SWITCH  /  DARK LAB (DK) / BRAUN ATELIER LIGHT (LT)"); return; }
         if (m_resize_rect.contains(x, y)) { std::snprintf(buf, sz, "FLUID RESIZE  /  DRAG FREELY  /  SHIFT: ASPECT  /  DBL: 100%%"); return; }
         if (m_spec.mode_bar.enabled && m_mode_rect.contains(x, y)) { std::snprintf(buf, sz, "ENGINE TOPOLOGY  /  CLICK TAB TO SWITCH DSP ARCHITECTURE"); return; }
@@ -1171,10 +1213,18 @@ private:
         build_hover_tooltip(tip, sizeof(tip));
         c.draw_text(14.0f, fy + 8.0f, tip, 6.1f, p.text_dim, CadCanvas::Align::Left, 0.95f);
         const bool hq = m_cb.shell_params && m_cb.shell_params->hq_2x.load(std::memory_order_relaxed);
-        c.draw_text(m_log_w - 24.0f, fy + 8.0f,
-                    hq ? "2X POLYPHASE IIR   /   0 SMP LATENCY   /   AETHEL BERLIN"
-                       : "1X DIRECT   /   0 SMP LATENCY   /   AETHEL BERLIN",
-                    6.2f, p.text_dim, CadCanvas::Align::Right, 0.95f);
+        char foot_r[96]{};
+        if (m_spec.is_instrument) {
+            std::snprintf(foot_r, sizeof(foot_r), "%s   /   0 SMP LATENCY   /   AETHEL BERLIN",
+                          hq ? "2X WAVEGUIDE SYNTH" : "POLY SYNTH ENGINE");
+        } else if (m_spec.latency_samples > 0u) {
+            std::snprintf(foot_r, sizeof(foot_r), "%s   /   %u SMP LOOKAHEAD   /   AETHEL BERLIN",
+                          hq ? "2X POLYPHASE IIR" : "1X DIRECT", m_spec.latency_samples);
+        } else {
+            std::snprintf(foot_r, sizeof(foot_r), "%s   /   0 SMP LATENCY   /   AETHEL BERLIN",
+                          hq ? "2X POLYPHASE IIR" : "1X DIRECT");
+        }
+        c.draw_text(m_log_w - 24.0f, fy + 8.0f, foot_r, 6.2f, p.text_dim, CadCanvas::Align::Right, 0.95f);
 
         // Subtle modern CAD corner drag-resize handle (bottom-right)
         const bool r_hot = (m_drag_kind == DragKind::ResizeCorner) || m_resize_rect.contains(m_hover_x, m_hover_y);
@@ -1229,6 +1279,8 @@ private:
     float m_hover_x{-100.0f};
     float m_hover_y{-100.0f};
     float m_time_sec{0.0f};
+    float m_test_flash_sec{0.0f};
+    float m_panic_flash_sec{0.0f};
     float m_smooth_in{0.0f};
     float m_smooth_out{0.0f};
 

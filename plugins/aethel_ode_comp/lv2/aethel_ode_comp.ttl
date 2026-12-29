@@ -1,0 +1,131 @@
+@prefix doap:   <http://usefulinc.com/ns/doap#> .
+@prefix foaf:   <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:    <http://lv2plug.in/ns/lv2core#> .
+@prefix pg:     <http://lv2plug.in/ns/ext/port-groups#> .
+@prefix rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix units:  <http://lv2plug.in/ns/extensions/units#> .
+
+<https://aethelburg.network/#aethel-audio>
+	a foaf:Person ;
+	foaf:name "Aethel Audio" ;
+	foaf:homepage <https://odyssey.aethelburg.network> .
+
+<https://aethelburg.network/lv2/aethel-ode-comp#in>
+	a pg:StereoGroup , pg:InputGroup ;
+	lv2:name "Stereo In" ;
+	lv2:symbol "in" .
+
+<https://aethelburg.network/lv2/aethel-ode-comp#out>
+	a pg:StereoGroup , pg:OutputGroup ;
+	lv2:name "Stereo Out" ;
+	lv2:symbol "out" ;
+	pg:source <https://aethelburg.network/lv2/aethel-ode-comp#in> .
+
+<https://aethelburg.network/lv2/aethel-ode-comp>
+	a lv2:Plugin , doap:Project , lv2:CompressorPlugin ;
+	doap:name "Aethel ODE COMP" ;
+	doap:license <http://opensource.org/licenses/MIT> ;
+	doap:maintainer <https://aethelburg.network/#aethel-audio> ;
+	lv2:minorVersion 1 ;
+	lv2:microVersion 0 ;
+	lv2:optionalFeature lv2:hardRTCapable ;
+	pg:mainInput <https://aethelburg.network/lv2/aethel-ode-comp#in> ;
+	pg:mainOutput <https://aethelburg.network/lv2/aethel-ode-comp#out> ;
+	rdfs:comment "4-Band Multihead-ODE Mastering Compressor with LR4 / Subtractive Crossovers, Cross-Head Flux & Zero-Smear Lookahead." ;
+
+	lv2:port [
+		a lv2:AudioPort , lv2:InputPort ;
+		lv2:index 0 ;
+		lv2:symbol "in_l" ;
+		lv2:name "In Left" ;
+		pg:group <https://aethelburg.network/lv2/aethel-ode-comp#in> ;
+		lv2:designation pg:left ;
+	] , [
+		a lv2:AudioPort , lv2:InputPort ;
+		lv2:index 1 ;
+		lv2:symbol "in_r" ;
+		lv2:name "In Right" ;
+		pg:group <https://aethelburg.network/lv2/aethel-ode-comp#in> ;
+		lv2:designation pg:right ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 2 ;
+		lv2:symbol "out_l" ;
+		lv2:name "Out Left" ;
+		pg:group <https://aethelburg.network/lv2/aethel-ode-comp#out> ;
+		lv2:designation pg:left ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 3 ;
+		lv2:symbol "out_r" ;
+		lv2:name "Out Right" ;
+		pg:group <https://aethelburg.network/lv2/aethel-ode-comp#out> ;
+		lv2:designation pg:right ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 4 ;
+		lv2:symbol "threshold" ;
+		lv2:name "Threshold" ;
+		lv2:default -18.0 ;
+		lv2:minimum -36.0 ;
+		lv2:maximum 0.0 ;
+		units:unit units:db ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 5 ;
+		lv2:symbol "ratio" ;
+		lv2:name "Ratio" ;
+		lv2:default 3.2 ;
+		lv2:minimum 1.0 ;
+		lv2:maximum 12.0 ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 6 ;
+		lv2:symbol "ballistics" ;
+		lv2:name "ODE Ballistics" ;
+		lv2:default 42.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 100.0 ;
+		units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 7 ;
+		lv2:symbol "coupling" ;
+		lv2:name "Cross-Head Flux" ;
+		lv2:default 32.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 100.0 ;
+		units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 8 ;
+		lv2:symbol "tilt" ;
+		lv2:name "Spectral Tilt" ;
+		lv2:default 0.0 ;
+		lv2:minimum -100.0 ;
+		lv2:maximum 100.0 ;
+		units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 9 ;
+		lv2:symbol "mix" ;
+		lv2:name "Parallel Mix" ;
+		lv2:default 100.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 100.0 ;
+		units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ;
+		lv2:index 10 ;
+		lv2:symbol "profile" ;
+		lv2:name "Operating Profile" ;
+		lv2:default 0.0 ;
+		lv2:minimum 0.0 ;
+		lv2:maximum 3.0 ;
+		lv2:portProperty lv2:integer , lv2:enumeration ;
+		lv2:scalePoint [ rdfs:label "Master Glue" ; rdf:value 0.0 ; ] ,
+		               [ rdfs:label "Club Punch"  ; rdf:value 1.0 ; ] ,
+		               [ rdfs:label "Bus Crush"   ; rdf:value 2.0 ; ] ,
+		               [ rdfs:label "Wide Air"    ; rdf:value 3.0 ; ] ;
+	] .
