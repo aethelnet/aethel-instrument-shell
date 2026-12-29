@@ -605,18 +605,41 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
         c.draw_text(r_mid.cx(), r_mid.bottom() - 10.0f, xyz_buf, 4.7f, p.text_dim, CadCanvas::Align::Center, 0.9f);
 
         // ==================================================================
-        // PANEL 3 (RIGHT): 24DB/OCT LIQUID-ODE LADDER CURVE + LIVE SPECTRUM
+        // PANEL 3 (RIGHT): 24DB/OCT LIQUID-ODE LADDER + 8-MODE BODY STEMS + SPECTRUM
         // ==================================================================
         plug->fft_widget.update_and_draw(c, r_rgt, p, static_cast<float>(plug->sample_rate), true, true, 3.0f, 0.35f);
-        c.draw_text(r_rgt.x + 6.0f, r_rgt.y + 4.5f, "24DB ODE + SPECTRUM", 5.2f, p.text_dim, CadCanvas::Align::Left, 0.95f);
+        c.draw_text(r_rgt.x + 6.0f, r_rgt.y + 4.5f, "ODE + BODY MODES", 5.2f, p.text_dim, CadCanvas::Align::Left, 0.95f);
+
+        // Draw live 8-Mode Physical KÖRPER Resonator stems right on the log-frequency axis!
+        const float cmix = static_cast<float>(plug->get_param_val(pid_CORPUS_MIX));
+        const float eff_mat_ui = std::clamp(mat + ch_d * 0.20f * cz_l, 0.0f, 1.0f);
+        const float fy_top = r_rgt.y + 18.0f;
+        const float fy_bot = r_rgt.bottom() - 12.0f;
+        const float fy_mid = fy_top + (fy_bot - fy_top) * 0.42f;
+        if (cmix > 0.02f) {
+            int ref_key = 50; // D3 default reference for modal visualization
+            if (voices > 0) {
+                const int mk = plug->telemetry.active_notes[0].load(std::memory_order_relaxed);
+                if (mk >= 24 && mk <= 108) ref_key = mk;
+            }
+            const float f_ref = 440.0f * std::pow(2.0f, (static_cast<float>(ref_key) - 69.0f) / 12.0f);
+            for (int m = 0; m < kCorpusModes; ++m) {
+                float mf = f_ref, mg = 0.5f, qmul = 1.0f;
+                eval_corpus_mode(m, f_ref, eff_mat_ui, cy_l * (0.25f + 0.75f * ch_d), mf, mg, qmul);
+                if (mf < 24.0f || mf > 19000.0f) continue;
+                const float mu = std::clamp(std::log10(mf / 20.0f) / 3.0f, 0.0f, 1.0f);
+                const float mx = r_rgt.x + 4.0f + mu * (r_rgt.w - 8.0f);
+                const float mh = std::clamp(mg * (0.35f + 0.65f * cmix) * (fy_bot - fy_top) * 0.58f, 4.0f, (fy_bot - fy_top) * 0.82f);
+                const uint8_t ma = static_cast<uint8_t>(std::clamp(70.0f + cmix * 160.0f, 70.0f, 230.0f));
+                c.draw_vline(mx, fy_bot - mh, fy_bot, p.accent2.with_alpha(ma));
+                c.fill_rect(mx - 1.5f, fy_bot - mh - 1.0f, 3.0f, 2.0f, p.accent2.with_alpha(std::min<uint8_t>(255, ma + 25)));
+            }
+        }
 
         // Exact analytical 4-pole transistor ladder transfer magnitude |H(jw)| = |(1 + jw)^4 + k_res|^-1
         const float eff_cut = std::clamp(cut + ch_d * 0.25f * cy_l, 0.0f, 1.0f);
         const float fc = cutoff_param_to_hz(eff_cut);
         const float k_res = drv * drv * 3.55f;
-        const float fy_top = r_rgt.y + 18.0f;
-        const float fy_bot = r_rgt.bottom() - 12.0f;
-        const float fy_mid = fy_top + (fy_bot - fy_top) * 0.42f;
         float fx0 = 0.0f, fyy0 = fy_mid;
         for (int i = 0; i <= 76; ++i) {
             const float u = static_cast<float>(i) / 76.0f;

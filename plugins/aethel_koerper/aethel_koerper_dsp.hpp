@@ -75,10 +75,59 @@ static inline float cutoff_param_to_hz(float u) noexcept {
 }
 
 static inline const char *material_zone_label(float m) noexcept {
-    if (m < 0.22f) return "WOOD";
-    if (m < 0.52f) return "CONCRETE";
-    if (m < 0.80f) return "STEEL";
+    if (m < 0.18f) return "WOOD";
+    if (m < 0.50f) return "CONCRETE";
+    if (m < 0.82f) return "STEEL";
     return "CHOIR";
+}
+
+// Single Source of Truth for the 8-Mode Physical KÖRPER Acoustic Resonator Bank!
+// Smoothly morphs: 0.00 = WOOD CHEST | 0.33 = CONCRETE BUNKER | 0.67 = STEEL PLATE | 1.00 = DARK CHOIR FORMANTS
+static inline void eval_corpus_mode(int m, float f_base, float eff_mat, float vowel_mod,
+                                    float &out_hz, float &out_gain, float &out_qmul) noexcept {
+    // 0: WOOD CHEST (hollow marimba / cello timber cavity — warm hollow low-mids, fast HF absorption)
+    static constexpr float kWoodRat[kCorpusModes]  = {1.00f, 1.50f, 2.00f, 2.76f, 3.98f, 5.40f, 6.80f, 8.20f};
+    static constexpr float kWoodGain[kCorpusModes] = {1.38f, 1.08f, 0.72f, 0.88f, 0.44f, 0.18f, 0.08f, 0.04f};
+    static constexpr float kWoodQMul[kCorpusModes] = {1.40f, 1.20f, 0.95f, 0.82f, 0.55f, 0.40f, 0.30f, 0.22f};
+
+    // 1: CONCRETE BUNKER (brutalist Berlin tunnel / hollow dissonant slab cluster in 400-2200 Hz!)
+    static constexpr float kConcRat[kCorpusModes]  = {1.41f, 1.87f, 2.49f, 3.26f, 4.21f, 5.42f, 6.89f, 8.65f};
+    static constexpr float kConcGain[kCorpusModes] = {0.55f, 1.08f, 1.38f, 1.32f, 1.18f, 0.96f, 0.72f, 0.48f};
+    static constexpr float kConcQMul[kCorpusModes] = {1.15f, 1.45f, 1.60f, 1.55f, 1.40f, 1.25f, 1.10f, 0.92f};
+
+    // 2: TENSIONED STEEL PLATE (Chladni stiff-plate f_n ~ n^2 dispersion — shimmering industrial metal even on bass notes!)
+    static constexpr float kSteelRat[kCorpusModes]  = {1.00f, 2.14f, 3.41f, 5.18f, 7.62f, 10.85f, 14.90f, 19.80f};
+    static constexpr float kSteelGain[kCorpusModes] = {0.26f, 0.56f, 0.88f, 1.16f, 1.34f, 1.32f, 1.22f, 1.08f};
+    static constexpr float kSteelQMul[kCorpusModes] = {0.65f, 1.15f, 1.60f, 2.05f, 2.45f, 2.75f, 2.90f, 2.95f};
+
+    // 3: DARK CATHEDRAL CHOIR (Gothic vocal tract formants: OOH <-> AAH + 2.5kHz Singer's Formant!)
+    static constexpr float kChoirOoHz[kCorpusModes] = {165.0f, 310.0f, 470.0f, 740.0f, 1040.0f, 2420.0f, 2950.0f, 3620.0f};
+    static constexpr float kChoirAhHz[kCorpusModes] = {185.0f, 390.0f, 650.0f, 1120.0f, 1380.0f, 2600.0f, 3180.0f, 3850.0f};
+    static constexpr float kChoirGain[kCorpusModes] = {0.36f, 1.15f, 1.18f, 1.32f, 1.12f, 1.28f, 0.96f, 0.60f};
+    static constexpr float kChoirQMul[kCorpusModes] = {0.65f, 1.05f, 1.20f, 1.30f, 1.35f, 1.55f, 1.45f, 1.20f};
+
+    const float mat3 = std::clamp(eff_mat, 0.0f, 1.0f) * 3.0f;
+    const float v_u  = std::clamp(0.45f + 0.45f * vowel_mod, 0.0f, 1.0f);
+    const float choir_hz = (kChoirOoHz[m] + v_u * (kChoirAhHz[m] - kChoirOoHz[m]))
+                         * std::pow(std::max(30.0f, f_base) / 146.83f, 0.22f);
+
+    if (mat3 < 1.0f) {
+        const float u = mat3;
+        out_hz   = f_base * (kWoodRat[m]  + u * (kConcRat[m]  - kWoodRat[m]));
+        out_gain = kWoodGain[m] + u * (kConcGain[m] - kWoodGain[m]);
+        out_qmul = kWoodQMul[m] + u * (kConcQMul[m] - kWoodQMul[m]);
+    } else if (mat3 < 2.0f) {
+        const float u = mat3 - 1.0f;
+        out_hz   = f_base * (kConcRat[m]  + u * (kSteelRat[m]  - kConcRat[m]));
+        out_gain = kConcGain[m] + u * (kSteelGain[m] - kConcGain[m]);
+        out_qmul = kConcQMul[m] + u * (kSteelQMul[m] - kConcQMul[m]);
+    } else {
+        const float u = mat3 - 2.0f;
+        const float f_steel = f_base * kSteelRat[m];
+        out_hz   = f_steel + u * (choir_hz - f_steel);
+        out_gain = kSteelGain[m] + u * (kChoirGain[m] - kSteelGain[m]);
+        out_qmul = kSteelQMul[m] + u * (kChoirQMul[m] - kSteelQMul[m]);
+    }
 }
 
 static inline void format_midi_note(int key, char *buf, size_t sz) noexcept {
@@ -209,6 +258,8 @@ public:
         for (int k = 0; k < kCorpusModes; ++k) { m_m1[k] = m_m2[k] = 0.0f; }
         for (int s = 0; s < 4; ++s) { m_lad_l[s] = m_lad_r[s] = 0.0f; }
         m_amp_env = m_vac_fast = m_vac_slow = m_flt_env = 0.0f;
+        m_strike_env = m_strike_lp = m_prev_ca = m_body_lp_l = m_body_lp_r = 0.0f;
+        m_rng = 0x9E3779B9u;
         m_amp_stage = EnvStage::Idle;
         m_last_core_a = m_last_body = m_last_lpg = 0.0f;
     }
@@ -228,6 +279,8 @@ public:
         m_panic = false;
         m_active = true;
         m_target_hz = target_hz;
+        m_rng = (seed * 747796405u) ^ static_cast<uint32_t>(midi_key * 2891336453u) ^ 0xA5A5A5A5u;
+        if (m_rng == 0u) m_rng = 0x9E3779B9u;
 
         if (!legato_glide || m_cur_hz <= 1.0) {
             m_cur_hz = target_hz;
@@ -241,6 +294,9 @@ public:
             m_sync_phi = 0.0f;
             m_sub_phi = 0.0f;
             for (int k = 0; k < kCorpusModes; ++k) { m_m1[k] *= 0.25f; m_m2[k] *= 0.25f; }
+            m_strike_env = 1.0f;
+        } else {
+            m_strike_env = std::max(m_strike_env, 0.45f);
         }
 
         m_amp_stage = EnvStage::Attack;
@@ -452,104 +508,11 @@ public:
         m_last_core_a = std::min(1.0f, std::abs(ca_mono) * vactrol);
 
         // ------------------------------------------------------------------
-        // 4. CORE B: 8-Mode Physical KÖRPER Resonator Bank!
-        //    Morphs smoothly across 4 real Berlin physical acoustic bodies:
-        //      0.00 = WOOD CHEST | 0.33 = CONCRETE BUNKER |
-        //      0.66 = TENSIONED STEEL PLATE | 1.00 = DARK CHOIR FORMANTS!
+        // 4. Per-Voice 4-Pole (24 dB/oct) Saturating Liquid-ODE Transistor Ladder!
+        //    Runs on Core A Analog Swarm FIRST so its lowpass NEVER chokes
+        //    Steel Plate shimmer or Dark Choir vocal formants in Core B!
         // ------------------------------------------------------------------
-        // Pitch-tracked modal ratio tables for Wood, Concrete, Steel
-        static constexpr float kWoodRat[kCorpusModes]     = {1.00f, 1.58f, 2.24f, 2.92f, 3.65f, 4.48f, 5.32f, 6.20f};
-        static constexpr float kConcreteRat[kCorpusModes] = {1.00f, 1.31f, 1.79f, 2.17f, 2.83f, 3.41f, 4.19f, 5.13f};
-        static constexpr float kSteelRat[kCorpusModes]    = {1.00f, 1.49f, 2.09f, 2.81f, 3.74f, 4.92f, 6.28f, 7.85f};
-        // Dark Choir Formant frequencies (fixed vocal-tract formants: sub-chest + O/U/A/E choir!)
-        static constexpr float kChoirHz[kCorpusModes]     = {138.0f, 275.0f, 590.0f, 920.0f, 1480.0f, 2380.0f, 2950.0f, 3650.0f};
-        // Heavy fundamental & low-chest weighting so the corpus feels massive & weighty!
-        static constexpr float kModeGain[kCorpusModes]    = {0.88f, 0.58f, 0.42f, 0.34f, 0.26f, 0.21f, 0.17f, 0.13f};
-
-        const float eff_mat = std::clamp(p_mat + p_chaos * 0.22f * cz, 0.0f, 1.0f);
-        const float body_q  = m_panic ? 1.5f : (3.0f * std::pow(9.5f, p_ring)); // Q: 3.0 .. 28.5
-        const float body_k  = 1.0f / body_q;
-        // True RMS bandpass compensation so narrow modal resonators punch with full authority!
-        const float q_comp  = 0.95f + 0.72f * std::sqrt(body_q / 4.0f);
-
-        // Excite physical corpus by gated Core A signal (stops cleanly on note-off!)
-        const float exc_in = ca_mono * vactrol * (m_panic ? 0.0f : 1.05f);
-
-        float cb_l = 0.0f, cb_r = 0.0f;
-        const float mat3 = eff_mat * 3.0f; // 0..1 Wood->Concrete, 1..2 Concrete->Steel, 2..3 Steel->Choir!
         const float f_base = static_cast<float>(f0);
-
-        for (int m = 0; m < kCorpusModes; ++m) {
-            float mf = f_base;
-            if (mat3 < 1.0f) {
-                mf = f_base * (kWoodRat[m] + mat3 * (kConcreteRat[m] - kWoodRat[m]));
-            } else if (mat3 < 2.0f) {
-                const float u = mat3 - 1.0f;
-                mf = f_base * (kConcreteRat[m] + u * (kSteelRat[m] - kConcreteRat[m]));
-            } else {
-                const float u = mat3 - 2.0f;
-                const float f_steel = f_base * kSteelRat[m];
-                // Subtle vocal formant shift with note pitch (30% key-tracking) so chords sing naturally!
-                const float f_choir = kChoirHz[m] * std::pow(f_base / 146.83f, 0.28f);
-                mf = f_steel + u * (f_choir - f_steel);
-            }
-            mf = std::clamp(mf, 45.0f, sr * 0.41f);
-
-            const float g  = std::tan(kPi * mf / sr);
-            const float a1 = 1.0f / (1.0f + g * (g + body_k));
-            const float a2 = g * a1;
-            const float a3 = g * a2;
-            const float v3 = exc_in - m_m2[m];
-            const float v1 = a1 * m_m1[m] + a2 * v3;
-            const float v2 = m_m2[m] + a2 * m_m1[m] + a3 * v3;
-            m_m1[m] = 2.0f * v1 - m_m1[m];
-            m_m2[m] = 2.0f * v2 - m_m2[m];
-
-            // Bandpass output = v1 * body_k * q_comp (odd/even stereo corpus spread!)
-            const float mode_out = v1 * body_k * q_comp * kModeGain[m];
-            if ((m & 1) == 0) {
-                cb_l += mode_out * 1.15f;
-                cb_r += mode_out * 0.80f;
-            } else {
-                cb_l += mode_out * 0.80f;
-                cb_r += mode_out * 1.15f;
-            }
-        }
-        // Fuse warm low-end acoustic chest right into the Corpus so even 100% Corpus Mix hits HARD!
-        const float body_chest = chest_anchor * vactrol * 0.62f;
-        cb_l = std::tanh((cb_l + body_chest) * 1.35f);
-        cb_r = std::tanh((cb_r + body_chest) * 1.35f);
-        m_last_body = std::min(1.0f, 0.5f * (std::abs(cb_l) + std::abs(cb_r)));
-
-        // ------------------------------------------------------------------
-        // 5. Topology Signal Routing (Core A <-> Physical KÖRPER Bank)
-        // ------------------------------------------------------------------
-        float flt_in_l = 0.0f, flt_in_r = 0.0f;
-        if (topology == 0) {
-            // 01 CORPUS EXCITE: Keep fat Swarm weight underneath while 8-Mode Corpus roars over it!
-            const float dry_w = (1.0f - p_cmix * 0.58f) * vactrol;
-            const float wet_w = (0.28f + 1.05f * p_cmix);
-            flt_in_l = ca_l * dry_w + cb_l * wet_w;
-            flt_in_r = ca_r * dry_w + cb_r * wet_w;
-        } else if (topology == 1) {
-            // 02 REESE / SWARM: Full-throttle Berghain Analog Swarm + Parallel Corpus Halo!
-            flt_in_l = ca_l * vactrol * 1.15f + cb_l * p_cmix * 0.80f;
-            flt_in_r = ca_r * vactrol * 1.15f + cb_r * p_cmix * 0.80f;
-        } else if (topology == 2) {
-            // 03 ACID / LPG: Screaming Hard-Sync + Wavefolder slammed into Vactrol LPG Ladder!
-            const float hot = 1.15f + p_cmix * 1.5f;
-            flt_in_l = std::tanh(ca_l * hot) * vactrol + cb_l * p_cmix * 0.42f;
-            flt_in_r = std::tanh(ca_r * hot) * vactrol + cb_r * p_cmix * 0.42f;
-        } else {
-            // 04 CHAOS MONOLITH: Saturated Swarm + Dense Resonant Industrial Corpus!
-            flt_in_l = std::tanh((ca_l * (0.78f * vactrol) + cb_l * (0.50f + 0.90f * p_cmix)) * 1.35f);
-            flt_in_r = std::tanh((ca_r * (0.78f * vactrol) + cb_r * (0.50f + 0.90f * p_cmix)) * 1.35f);
-        }
-
-        // ------------------------------------------------------------------
-        // 6. Per-Voice 4-Pole (24 dB/oct) Saturating Liquid-ODE Transistor Ladder!
-        //    (Zero-delay feedback + tanh inside every pole + full sub-bass comp!)
-        // ------------------------------------------------------------------
         const float env_amt = (topology == 2) ? (0.72f * vactrol + 0.30f * m_flt_env) : (0.34f * vactrol + 0.24f * m_flt_env);
         const float cut_u = std::clamp(p_cut * 0.78f + env_amt * (0.24f + 0.56f * p_cut)
                                        + p_chaos * 0.30f * cy + aftertouch * 0.25f, 0.0f, 1.0f);
@@ -580,14 +543,154 @@ public:
             return y;
         };
 
-        // Add subtle post-ladder pure sub-chest reinforcement so high-resonance sweeps still rattle the floor!
+        float sw_pre_l = ca_l * vactrol;
+        float sw_pre_r = ca_r * vactrol;
+        if (topology == 2) {
+            const float hot = 1.15f + p_cmix * 1.5f;
+            sw_pre_l = std::tanh(ca_l * hot) * vactrol;
+            sw_pre_r = std::tanh(ca_r * hot) * vactrol;
+        }
+
+        // Sub-floor chest reinforcement so high-resonance sweeps still rattle the floor!
         const float sub_floor = sub_wave * vactrol * (0.14f + 0.14f * p_drive);
-        const float yl = process_ladder_4p(flt_in_l, m_lad_l) + sub_floor;
-        const float yr = process_ladder_4p(flt_in_r, m_lad_r) + sub_floor;
+        const float lad_l = process_ladder_4p(sw_pre_l, m_lad_l) + sub_floor;
+        const float lad_r = process_ladder_4p(sw_pre_r, m_lad_r) + sub_floor;
+
+        // ------------------------------------------------------------------
+        // 5. CORE B: 8-Mode Physical KÖRPER Acoustic Resonator Bank!
+        //    Uses +6 dB/oct Bridge/Lip Differentiator (flattens sawtooth 1/n
+        //    roll-off into a 0 dB Dirac impulse train!) + True Physical Mallet
+        //    Impulse Compensation so WOOD / CONCRETE / STEEL / CHOIR jump out
+        //    with UNMISTAKABLE full-scale acoustic authority!
+        // ------------------------------------------------------------------
+        const float eff_mat = std::clamp(p_mat + p_chaos * 0.20f * cz, 0.0f, 1.0f);
+        const float mat3    = eff_mat * 3.0f;
+        const float wood_u  = std::clamp(1.0f - mat3, 0.0f, 1.0f);
+        const float steel_u = std::clamp(1.0f - std::abs(mat3 - 2.0f), 0.0f, 1.0f);
+        const float choir_u = std::clamp(mat3 - 2.0f, 0.0f, 1.0f);
+
+        // Fast xorshift32 white noise for velocity-scaled physical mallet/hammer strike & choral air
+        uint32_t rx = m_rng;
+        rx ^= rx << 13; rx ^= rx >> 17; rx ^= rx << 5;
+        m_rng = rx;
+        const float wn = (static_cast<float>(rx & 0xFFFFu) * (1.0f / 32768.0f)) - 1.0f;
+
+        // 7 ms percussive physical striker (wakes up ALL inharmonic Wood/Concrete/Steel modes!)
+        const float strike_dec = std::exp(-1.0f / std::max(1.0f, (0.0065f + wood_u * 0.0045f) * sr));
+        m_strike_env *= m_panic ? 0.75f : strike_dec;
+
+        // Material-colored striker:
+        //   WOOD = warm felt/timber knock (<1.2 kHz) | CONCRETE = gritty stone hit | STEEL = sharp metallic hammer ping!
+        const float strike_fc = 900.0f + eff_mat * 4800.0f;
+        const float c_st = 1.0f - std::exp(-kTwoPi * std::min(strike_fc, sr * 0.40f) / sr);
+        m_strike_lp += c_st * (wn - m_strike_lp);
+        const float strike_color = (mat3 < 1.0f)
+            ? m_strike_lp * 1.85f                                        // Hollow woody mallet knock!
+            : ((mat3 < 2.0f)
+                ? (m_strike_lp * 0.85f + (wn - m_strike_lp) * 1.15f)     // Heavy Berlin concrete/girder impact!
+                : ((wn - m_strike_lp) * 2.10f * (1.0f - 0.75f * choir_u) + m_strike_lp * 0.40f)); // Sharp steel hammer clang!
+
+        // True impulse-compensated striker energy (offsets narrow bandpass BW/(sr/2) loss!)
+        const float strike_burst = strike_color * m_strike_env * (2.6f + 2.8f * m_vel) * (1.0f - 0.82f * choir_u);
+
+        // Subtle Vactrol-gated continuous bow/breath texture (gives Steel bowed shimmer & Choir airy breath!)
+        const float air_amt = (0.04f + 0.14f * steel_u + 0.24f * choir_u) * (m_gate ? 1.0f : 0.25f);
+        const float air_tex = (choir_u > 0.15f ? m_strike_lp : (wn - m_strike_lp)) * air_amt * vactrol;
+
+        // +6 dB/oct Bridge/Lip Differentiator: cancels sawtooth -6 dB/oct roll-off so
+        // Steel upper modes (2k-6k Hz) & Choir F2/F3 formants (1k-3k Hz) roar at FULL authority!
+        const float ca_diff = (ca_mono - 0.94f * m_prev_ca) * 2.85f;
+        m_prev_ca = ca_mono;
+        const float lad_mono = 0.5f * (lad_l + lad_r);
+
+        // Wood uses warm fundamental-rich Swarm; Concrete/Steel/Choir progressively engage full flat-spectrum Dirac exciter!
+        const float flat_w = 0.22f + 0.78f * std::min(1.0f, mat3 * 0.55f);
+        const float exc_in = m_panic ? 0.0f : (
+            (ca_diff * flat_w + (ca_mono * (1.0f - 0.55f * flat_w) + lad_mono * 0.35f)) * vactrol * 0.88f
+            + strike_burst
+            + air_tex
+        );
+
+        const float base_q = m_panic ? 1.2f : (5.0f * std::pow(6.2f, p_ring)); // Q base: 5.0 .. 31.0
+        float cb_l = 0.0f, cb_r = 0.0f;
+
+        for (int m = 0; m < kCorpusModes; ++m) {
+            float mf = f_base, mg = 0.5f, qmul = 1.0f;
+            eval_corpus_mode(m, f_base, eff_mat, cy * (0.25f + 0.75f * p_chaos), mf, mg, qmul);
+            mf = std::clamp(mf, 45.0f, sr * 0.41f);
+
+            // Choir keeps authentic vocal formant Q (6..16) so vowels sing cleanly; Steel upper modes ring up to Q=48!
+            const float q_max = 48.0f - 32.0f * choir_u;
+            const float q_m = m_panic ? 1.2f : std::clamp(base_q * qmul, 2.5f, q_max);
+            const float k_m = 1.0f / q_m;
+            // True acoustic resonator gain: boosts narrow high-Q Steel & Vocal Formant modes so they cut cleanly!
+            const float q_comp = 1.25f + 1.05f * std::sqrt(q_m / 4.0f);
+
+            const float g  = std::tan(kPi * mf / sr);
+            const float a1 = 1.0f / (1.0f + g * (g + k_m));
+            const float a2 = g * a1;
+            const float a3 = g * a2;
+            const float v3 = exc_in - m_m2[m];
+            const float v1 = a1 * m_m1[m] + a2 * v3;
+            const float v2 = m_m2[m] + a2 * m_m1[m] + a3 * v3;
+            m_m1[m] = 2.0f * v1 - m_m1[m];
+            m_m2[m] = 2.0f * v2 - m_m2[m];
+
+            const float mode_out = v1 * k_m * q_comp * mg * 0.64f;
+            // Wide physical modal stereo radiation lobes!
+            if ((m & 1) == 0) {
+                cb_l += mode_out * 1.24f;
+                cb_r += mode_out * 0.70f;
+            } else {
+                cb_l += mode_out * 0.70f;
+                cb_r += mode_out * 1.24f;
+            }
+        }
+
+        // Material-specific acoustic damping (Wood warm & hollow, Concrete punchy tunnel mids, Steel & Choir wide open!)
+        const float mat_air_hz = (mat3 < 1.0f) ? (1250.0f + mat3 * 4200.0f)
+                               : ((mat3 < 2.0f) ? (5450.0f + (mat3 - 1.0f) * 8400.0f) : 13800.0f);
+        const float body_fc = std::clamp(mat_air_hz * (0.32f + 0.92f * std::pow(p_cut, 0.45f)), 240.0f, sr * 0.42f);
+        const float c_blp = 1.0f - std::exp(-kTwoPi * body_fc / sr);
+        m_body_lp_l += c_blp * (cb_l - m_body_lp_l);
+        m_body_lp_r += c_blp * (cb_r - m_body_lp_r);
+
+        // Warm console saturation on pure Physical KÖRPER output
+        cb_l = std::tanh(m_body_lp_l * 1.55f);
+        cb_r = std::tanh(m_body_lp_r * 1.55f);
+        m_last_body = std::min(1.0f, 0.5f * (std::abs(cb_l) + std::abs(cb_r)));
+
+        // ------------------------------------------------------------------
+        // 6. Topology Routing: Equal-Power Morph between Fat 24dB Ladder Swarm
+        //    and Full-Scale Physical KÖRPER Body (Wood/Concrete/Steel/Choir)!
+        // ------------------------------------------------------------------
+        float yl = 0.0f, yr = 0.0f;
+        const float body_carve = std::clamp(p_cmix * (0.94f + 0.06f * choir_u), 0.0f, 0.96f);
+        if (topology == 0) {
+            // 01 CORPUS EXCITE: At 0% = pure Analog Swarm; at 58% = 50/50 Hybrid; at 100% = PURE Physical KÖRPER!
+            const float dry_w = 1.0f - body_carve;
+            const float wet_w = 1.58f * p_cmix;
+            yl = lad_l * dry_w + cb_l * wet_w + sub_floor * (0.42f * p_cmix);
+            yr = lad_r * dry_w + cb_r * wet_w + sub_floor * (0.42f * p_cmix);
+        } else if (topology == 1) {
+            // 02 REESE / SWARM: Full-throttle Berghain Analog Swarm + Bold Parallel Corpus Halo!
+            yl = lad_l * (1.06f - 0.42f * p_cmix) + cb_l * (1.28f * p_cmix);
+            yr = lad_r * (1.06f - 0.42f * p_cmix) + cb_r * (1.28f * p_cmix);
+        } else if (topology == 2) {
+            // 03 ACID / LPG: Screaming Hard-Sync Ladder + Snappy Physical Acoustic Ring!
+            yl = lad_l * (1.02f - 0.48f * p_cmix) + cb_l * (1.18f * p_cmix);
+            yr = lad_r * (1.02f - 0.48f * p_cmix) + cb_r * (1.18f * p_cmix);
+        } else {
+            // 04 CHAOS MONOLITH: Saturated Swarm + Dense Resonant Industrial Corpus!
+            const float dry_w = std::max(0.08f, 0.72f - 0.62f * p_cmix);
+            const float wet_w = 0.58f + 1.25f * p_cmix;
+            yl = std::tanh((lad_l * dry_w + cb_l * wet_w) * 1.22f) + sub_floor * 0.35f;
+            yr = std::tanh((lad_r * dry_w + cb_r * wet_w) * 1.22f) + sub_floor * 0.35f;
+        }
 
         // Vactrol VCA coupling (in Acid/LPG mode makes notes bounce optically!)
         const float vca = (topology == 2) ? (0.10f + 0.90f * vactrol) : 1.0f;
-        const float gain = vca * (0.42f + 0.58f * m_vel) * 0.68f;
+        const float gain = vca * (0.44f + 0.56f * m_vel) * 0.68f;
         m_last_lpg = std::min(1.0f, 0.5f * (std::abs(yl) + std::abs(yr)) * vca);
 
         // Stereo voice positioning + Lorenz Z drift
@@ -615,8 +718,11 @@ private:
     float m_sw_phi[5]{};
     float m_sync_phi{0.0f}, m_sub_phi{0.0f};
 
-    // Core B 8-Mode Physical Corpus Resonators
+    // Core B 8-Mode Physical Corpus Resonators + Acoustic Striker/Damper
     float m_m1[kCorpusModes]{}, m_m2[kCorpusModes]{};
+    uint32_t m_rng{0x9E3779B9u};
+    float m_strike_env{0.0f}, m_strike_lp{0.0f}, m_prev_ca{0.0f};
+    float m_body_lp_l{0.0f}, m_body_lp_r{0.0f};
 
     // Per-voice 4-Pole 24dB/oct Saturating Liquid-ODE Ladder (stereo!)
     float m_lad_l[4]{}, m_lad_r[4]{};

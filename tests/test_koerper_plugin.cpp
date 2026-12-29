@@ -139,6 +139,55 @@ int main() {
         assert(d > 0.02f);
     }
 
+    // 4b. Quantitative Material Separation Audit: WOOD vs CONCRETE vs STEEL vs CHOIR
+    //     Verify EVERY adjacent & global material pair produces a bold timbral & spectral shift!
+    {
+        auto spectral_centroid = [&](const std::vector<float> &x) {
+            // Simple 3-band energy ratio: low (<500 Hz), mid (500..2200 Hz), high (>2200 Hz) via 1-pole filters
+            const float a_lo = 1.0f - std::exp(-kTwoPi * 500.0f / static_cast<float>(kSr));
+            const float a_hi = 1.0f - std::exp(-kTwoPi * 2200.0f / static_cast<float>(kSr));
+            float lp1 = 0.0f, lp2 = 0.0f;
+            double e_lo = 0.0, e_mid = 0.0, e_hi = 0.0;
+            for (float s : x) {
+                lp1 += a_lo * (s - lp1);
+                lp2 += a_hi * (s - lp2);
+                const float lo = lp1;
+                const float mid = lp2 - lp1;
+                const float hi = s - lp2;
+                e_lo += lo * lo; e_mid += mid * mid; e_hi += hi * hi;
+            }
+            const double tot = e_lo + e_mid + e_hi + 1e-12;
+            return std::make_pair(static_cast<float>((e_mid + 2.5 * e_hi) / tot),
+                                  static_cast<float>(e_hi / tot));
+        };
+
+        const float mats[4] = {0.00f, 0.33f, 0.67f, 1.00f};
+        std::vector<std::vector<float>> mat_audio(4);
+        float mid_share[4]{}, hi_share[4]{};
+        for (int i = 0; i < 4; ++i) {
+            float pm[12];
+            std::memcpy(pm, def_p, sizeof(def_p));
+            pm[pid_MATERIAL] = mats[i];
+            auto [l, r] = render_cfg(pm, 0);
+            mat_audio[i] = l;
+            auto [b, h] = spectral_centroid(l);
+            mid_share[i] = b; hi_share[i] = h;
+        }
+        const float d_wc = diff_rms(mat_audio[0], mat_audio[1]);
+        const float d_cs = diff_rms(mat_audio[1], mat_audio[2]);
+        const float d_sc = diff_rms(mat_audio[2], mat_audio[3]);
+        const float d_ws = diff_rms(mat_audio[0], mat_audio[2]);
+        std::printf("  [AUDIT @ DEFAULT CMIX=58%%] BODY MATERIAL: WOOD<->CONC=%.3f, CONC<->STEEL=%.3f, STEEL<->CHOIR=%.3f, WOOD<->STEEL=%.3f | mid/hi: Wood=%.1f%%/%.1f%% Conc=%.1f%%/%.1f%% Steel=%.1f%%/%.1f%% Choir=%.1f%%/%.1f%%\n",
+                    d_wc, d_cs, d_sc, d_ws,
+                    mid_share[0] * 100.0f, hi_share[0] * 100.0f,
+                    mid_share[1] * 100.0f, hi_share[1] * 100.0f,
+                    mid_share[2] * 100.0f, hi_share[2] * 100.0f,
+                    mid_share[3] * 100.0f, hi_share[3] * 100.0f);
+        assert(d_wc > 0.14f && d_cs > 0.14f && d_sc > 0.14f && d_ws > 0.24f);
+        // Steel MUST have dramatically more upper-harmonic shimmer than warm hollow Wood even at default settings!
+        assert(hi_share[2] > hi_share[0] * 6.0f);
+    }
+
     // 5. Polyphony, Test Chord, Lorenz Trail & Panic clean mute
     {
         AethelKoerperDsp dsp;
