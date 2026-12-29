@@ -1,8 +1,8 @@
 # Anti-Skeuomorphic Berlin DSP: Building 10 Zero-DRM C++20 Audio Plugins in ~250 KB Without JUCE, OpenGL, or WebView
 
-*Engineering field notes by Aethel Audio (Berlin) · Live interactive edition: [feed.aethelburg.network/l/ffa9d40ea3f4](https://feed.aethelburg.network/l/ffa9d40ea3f4)*
+*Engineering field notes by Aethel Audio (Berlin) · **Play all 10 real C++20 plugins live in your browser (116 KB WASM):** [audio.aethelburg.network](https://audio.aethelburg.network) · Interactive Feed edition: [feed.aethelburg.network/l/ffa9d40ea3f4](https://feed.aethelburg.network/l/ffa9d40ea3f4)*
 
-![Aethel Audio Complete Studio Bundle v1.3](../covers/aethel_complete_bundle_cover_v13.png)
+![Aethel Audio Complete Studio Bundle v1.3](https://audio.aethelburg.network/covers/aethel_complete_bundle_cover_v13.png)
 
 ---
 
@@ -48,7 +48,7 @@ Our shared utility shell includes `CH:ST / MID / SID` matrix routing and `DELTA`
 Karplus-Strong waveguides notoriously play flat in upper octaves because both the fractional-delay Thiran allpass and the 1-pole loop lowpass filter introduce frequency-dependent phase delay inside the feedback loop. Measuring the exact phase delay of both filters analytically per MIDI note and subtracting it from the delay length locks tuning to **`0.00 cents` across `A2–A5`**.
 
 ### D. Fixing `-6 dB/oct` Sawtooth Roll-Off & `1/Q` Impulse Collapse in Modal Synthesis (`S03 KÖRPER`)
-![S03 Aethel KÖRPER](../covers/aethel_koerper_cover_v13.png)
+![S03 Aethel KÖRPER](https://audio.aethelburg.network/covers/aethel_koerper_cover_v13.png)
 
 In our flagship Berlin hybrid synth **`S03 · Aethel KÖRPER`**, a 5-oscillator PolyBLEP analog swarm drives an **8-mode physical corpus resonator** morphing across **Wood Chest → Concrete Bunker → Tensioned Steel Plate → Dark Cathedral Choir**, paired with a per-voice **4-pole 24 dB/oct saturating Liquid-ODE transistor ladder**, a **Buchla 292 CdS Vactrol** optical envelope, and a live **RK2 3D Lorenz Strange Attractor**.
 
