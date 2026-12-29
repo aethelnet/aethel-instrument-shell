@@ -68,8 +68,12 @@ Both include Mid/Side (`ST/MID/SID`), zero-latency `2×` polyphase IIR oversampl
 
 ---
 
-## Drop 2 — First Paid Flagship (`$29`, Launch Discount `$19` for Launch Duo Downloaders)
-- **Title:** `P03 · Aethel ZERFALL — Berlin Degradation Console (Tape + 12-Bit DAC + Buchla Wavefolder)`
-- **Cross-Promo Hook:** *"The exact Berlin cassette tape, SP-1200 12-bit DAC, and West-Coast wavefolder engine behind our BANDZERFALL soundpack — now as a zero-latency AUv2 / VST3 / CLAP / LV2 console plugin with live Transfer Curve + Output Oscilloscope."*
+## Drop 2 — First Paid Flagship (`19 €`) + Berlin Tape Bundle (`25 €`)
+- **Title:** `P03 · Aethel ZERFALL — Berlin Degradation Console (AUv2 / VST3 / CLAP / LV2)`
+- **Gumroad Product URL:** https://aethelnet.gumroad.com/l/aethel-zerfall (`19 €`, zero DRM)
+- **Berlin Tape Bundle (`BANDZERFALL` + `Aethel ZERFALL`):** https://aethelnet.gumroad.com/l/berlin-tape-bundle (`25 €`)
+- **42s 1080p Live CAD Demo (YouTube):** https://youtu.be/XfPLnbyilK0
+- **Interactive Feed Zine (Liner Notes):** https://feed.aethelburg.network/l/87e197a9c633
+- **Cross-Promo Hook:** *"The exact Berlin cassette tape, SP-1200 12-bit DAC, and West-Coast wavefolder engine behind our BANDZERFALL soundpack — now as a zero-latency AUv2 / VST3 / CLAP / LV2 console plugin with fluid responsive 2× HiDPI CAD UI (Braun Light & Dark Lab), loudness-neutral saturation, signal-gated oxide hiss (0.0000 silence on stop), live Transfer Curve Y=F(X) + Output Oscilloscope."*
 - **4 Topologies:** `01 BERLIN TAPE` · `02 SP-1200 DAC` · `03 BUCHLA FOLD` · `04 FULL ZERFALL`
-- **Bundle Idea:** `BANDZERFALL Complete Bundle` = `BANDZERFALL Sample Pack ($15)` + `P03 Aethel ZERFALL Plugin ($29)` → **`$35` Bundle**!
+- **Visual Assets (`docs/assets/`):** `aethel_zerfall_cover_v11.png`, `aethel_zerfall_dark_vs_light_v11.png`, `aethel_fluid_responsive_cad.png`
