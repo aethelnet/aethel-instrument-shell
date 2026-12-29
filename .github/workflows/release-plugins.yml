@@ -36,6 +36,7 @@ jobs:
           g++ -O2 -std=c++20 -Iinclude -I. tests/test_resonanz_plugin.cpp -o test_resonanz_plugin && ./test_resonanz_plugin
           g++ -O2 -std=c++20 -Iinclude -I. tests/test_zerfall_plugin.cpp -o test_zerfall_plugin && ./test_zerfall_plugin
           g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_cad_baukasten_v2.cpp -o test_cad_baukasten_v2 && ./test_cad_baukasten_v2
+          g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_meter_plugin.cpp -o test_meter_plugin && ./test_meter_plugin
 
       - name: Configure & Build Linux Plugins
         run: |
@@ -44,12 +45,12 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-linux-plugins \
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 --parallel
 
       - name: Package Linux Release ZIPs
         run: |
           ASSETS="build-linux-plugins/plugins/assets"
-          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2"; do
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2"; do
             IFS="|" read -r slug prod lv2 <<< "$pair"
             STAGE="dist/${slug}-Linux-x64"
             mkdir -p "$STAGE/VST3" "$STAGE/CLAP" "$STAGE/LV2"
@@ -100,14 +101,15 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON `
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-win-plugins --config Release `
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 --parallel
 
       - name: Package Windows Release ZIPs
         run: |
           $pairs = @(
             @{ slug = "Aethel-Liquid-ODE"; prod = "Aethel Liquid ODE"; lv2 = "aethel_liquid_ode.lv2" },
             @{ slug = "Aethel-RESONANZ";   prod = "Aethel RESONANZ";   lv2 = "aethel_resonanz.lv2" },
-            @{ slug = "Aethel-ZERFALL";    prod = "Aethel ZERFALL";    lv2 = "aethel_zerfall.lv2" }
+            @{ slug = "Aethel-ZERFALL";    prod = "Aethel ZERFALL";    lv2 = "aethel_zerfall.lv2" },
+            @{ slug = "Aethel-METER";      prod = "Aethel METER";      lv2 = "aethel_meter.lv2" }
           )
           foreach ($p in $pairs) {
             $stage = "dist\$($p.slug)-Windows-x64"
@@ -157,6 +159,7 @@ jobs:
           clang++ -O2 -std=c++20 -Iinclude -I. tests/test_resonanz_plugin.cpp -o test_resonanz_plugin && ./test_resonanz_plugin
           clang++ -O2 -std=c++20 -Iinclude -I. tests/test_zerfall_plugin.cpp -o test_zerfall_plugin && ./test_zerfall_plugin
           clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_cad_baukasten_v2.cpp -o test_cad_baukasten_v2 && ./test_cad_baukasten_v2
+          clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_meter_plugin.cpp -o test_meter_plugin && ./test_meter_plugin
 
       - name: Configure & Build macOS Universal Plugins (AUv2 + VST3 + CLAP + LV2)
         run: |
@@ -167,13 +170,13 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-mac-plugins \
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 --parallel
 
       - name: Ad-Hoc Sign & Package macOS Universal Release ZIPs
         run: |
           ASSETS="build-mac-plugins/plugins/assets"
           ls -la "$ASSETS"
-          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2"; do
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2"; do
             IFS="|" read -r slug prod lv2 <<< "$pair"
             for ext in component vst3 clap; do
               if [ -e "$ASSETS/${prod}.${ext}" ]; then
@@ -231,10 +234,12 @@ jobs:
           mkdir -p public-release paid-store
           cp artifacts/*/Aethel-Liquid-ODE-*.zip public-release/
           cp artifacts/*/Aethel-RESONANZ-*.zip public-release/
+          cp artifacts/*/Aethel-METER-*.zip public-release/
           cp artifacts/*/Aethel-ZERFALL-*.zip paid-store/
           (cd public-release && zip -r Aethel-Liquid-ODE-All-Platforms.zip Aethel-Liquid-ODE-*.zip)
           (cd public-release && zip -r Aethel-RESONANZ-All-Platforms.zip Aethel-RESONANZ-*.zip)
-          (cd public-release && zip -r Aethel-Lab-Duo-P01-P02-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip)
+          (cd public-release && zip -r Aethel-METER-All-Platforms.zip Aethel-METER-*.zip)
+          (cd public-release && zip -r Aethel-Lab-Free-Suite-P01-P02-P04-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip Aethel-METER-*.zip)
           (cd paid-store && zip -r Aethel-ZERFALL-All-Platforms.zip Aethel-ZERFALL-*.zip)
           gh release create "$TAG" public-release/*.zip \
             --repo "${{ github.repository }}" \

@@ -61,9 +61,11 @@ public:
     void update_and_draw(CadCanvas &c, Rect r, const Palette &p,
                          float sample_rate = 48000.0f,
                          bool show_peak_hold = true,
-                         bool draw_grid = true) noexcept {
+                         bool draw_grid = true,
+                         float tilt_db_per_oct = 0.0f,
+                         float smooth_norm = 0.5f) noexcept {
         const float sr = (sample_rate > 8000.0f) ? sample_rate : 48000.0f;
-        compute_fft();
+        compute_fft(smooth_norm);
 
         if (draw_grid) {
             c.stroke_rect_sharp(r, p.border);
@@ -106,8 +108,9 @@ public:
             const float bf = std::clamp(hz / bin_hz, 1.0f, static_cast<float>(kBins - 2));
             const int b0 = static_cast<int>(bf);
             const float frac = bf - static_cast<float>(b0);
-            const float db = m_smooth_db[b0] + (m_smooth_db[b0 + 1] - m_smooth_db[b0]) * frac;
-            const float pk = m_peak_db[b0] + (m_peak_db[b0 + 1] - m_peak_db[b0]) * frac;
+            const float tilt = (tilt_db_per_oct != 0.0f) ? (tilt_db_per_oct * std::log2(std::max(20.0f, hz) / 1000.0f)) : 0.0f;
+            const float db = std::clamp(m_smooth_db[b0] + (m_smooth_db[b0 + 1] - m_smooth_db[b0]) * frac + tilt, -84.0f, 0.0f);
+            const float pk = std::clamp(m_peak_db[b0] + (m_peak_db[b0 + 1] - m_peak_db[b0]) * frac + tilt, -84.0f, 0.0f);
             const float px = r.x + 1.0f + u * (r.w - 2.0f);
             const float py = db_to_y(db);
             const float pp = db_to_y(pk);
@@ -126,7 +129,7 @@ public:
     }
 
 private:
-    void compute_fft() noexcept {
+    void compute_fft(float smooth_norm = 0.5f) noexcept {
         const uint32_t wr = m_wr.load(std::memory_order_acquire);
         std::array<float, kFftSize> re{};
         std::array<float, kFftSize> im{};
@@ -169,13 +172,15 @@ private:
         }
 
         const float norm = 4.0f / static_cast<float>(kFftSize); // Hann coherent gain compensation
+        const float s = std::clamp(smooth_norm, 0.0f, 1.0f);
+        const float atk_c = 0.80f - s * 0.55f; // 0.80 (snappy) -> 0.25 (smooth)
+        const float rel_c = 0.34f - s * 0.28f; // 0.34 (fast)   -> 0.06 (mastering avg)
         for (int b = 0; b < kBins; ++b) {
             const float mag = std::sqrt(re[b] * re[b] + im[b] * im[b]) * norm;
             const float db = std::clamp(20.0f * std::log10(std::max(1e-5f, mag)), -84.0f, 0.0f);
-            // Fast attack, smooth release
-            const float coeff = (db > m_smooth_db[b]) ? 0.55f : 0.16f;
+            const float coeff = (db > m_smooth_db[b]) ? atk_c : rel_c;
             m_smooth_db[b] += coeff * (db - m_smooth_db[b]);
-            m_peak_db[b] = std::max(db, m_peak_db[b] - 0.35f);
+            m_peak_db[b] = std::max(db, m_peak_db[b] - (0.55f - s * 0.42f));
         }
     }
 
