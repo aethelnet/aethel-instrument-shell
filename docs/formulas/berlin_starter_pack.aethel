@@ -1,0 +1,35 @@
+# Aethel FORMEL — Open .aethel Formelsammlung Format (Sample Pack)
+# Drop any `.aethel` file into:
+#   Linux:   ~/.config/aethel-audio/formulas/
+#   macOS:   ~/Library/Application Support/AethelAudio/formulas/
+#   Windows: %APPDATA%\AethelAudio\formulas\
+
+cat=05 DYN
+name=BERLIN TAPE HYSTERESIS
+kind=fx
+os=2
+formula=d = x*drive[0.5..14=3.4] + bias[-0.5..0.5=0.08] + fb[0..0.45=0.18]*z1(x); out = lp(adaa_tanh(d)/tanh(max(drive,0.5)), tone[1200..18000=8500], 0.72)
+notes=1-sample hysteresis feedback into ADAA tanh tape saturation and head bump roll-off.
+---
+cat=06 SPACE
+name=DIODE RING MODULATOR
+kind=fx
+os=2
+formula=car = sin(tau*rate[20..2400=180]*t + ch*spread[0..1.57=0.35]); out = adaa_atan(drive[0.5..6=1.8]*(x*car))
+notes=Quadrature stereo diode ring modulator with ADAA arctan warmth.
+---
+cat=03 PHYS
+name=WEST-COAST BONGOS
+kind=synth
+os=2
+formula=f = freq*(1 + pitch_env[0..6=2.8]*env*env); m = sin(tau*f*ratio[1..5=2.41]*t); out = adaa_fold(drive[1..8=2.6]*sin(tau*f*t + idx[0..5=1.9]*env*m))*env
+out=+1.0
+notes=Inharmonic 2.41:1 FM + pitch-envelope membrane punch into ADAA triangle wavefolder.
+---
+cat=08 CLUB
+name=HYPER-SAW DETUNE
+kind=synth
+os=2
+formula=d = detune[0..0.03=0.009]; s = 0.34*(saw(phase) + saw(phase*(1+d)+0.17) + saw(phase*(1-d)+0.63)); out = lp(adaa_tanh(drive[0.5..6=2.2]*s), cutoff[120..16000=3800]*(0.3+1.7*env), res[0.6..6=1.8])*env
+out=-0.5
+notes=3-voice detuned PolyBLEP hypersaw driven through ADAA tanh into a resonant ZDF lowpass.

@@ -1,0 +1,89 @@
+@prefix doap:   <http://usefulinc.com/ns/doap#> .
+@prefix foaf:   <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:    <http://lv2plug.in/ns/lv2core#> .
+@prefix pg:     <http://lv2plug.in/ns/ext/port-groups#> .
+@prefix rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix units:  <http://lv2plug.in/ns/extensions/units#> .
+
+<https://aethelburg.network/#aethel-audio>
+	a foaf:Person ;
+	foaf:name "Aethel Audio" ;
+	foaf:homepage <https://audio.aethelburg.network> .
+
+<https://aethelburg.network/lv2/aethel-formel-fx#in>
+	a pg:StereoGroup , pg:InputGroup ; lv2:name "Stereo In" ; lv2:symbol "in" .
+
+<https://aethelburg.network/lv2/aethel-formel-fx#out>
+	a pg:StereoGroup , pg:OutputGroup ; lv2:name "Stereo Out" ; lv2:symbol "out" .
+
+<https://aethelburg.network/lv2/aethel-formel-fx>
+	a lv2:Plugin , doap:Project , lv2:DistortionPlugin ;
+	doap:name "Aethel FORMEL FX" ;
+	doap:license <http://opensource.org/licenses/MIT> ;
+	doap:maintainer <https://aethelburg.network/#aethel-audio> ;
+	lv2:minorVersion 1 ;
+	lv2:microVersion 0 ;
+	lv2:optionalFeature lv2:hardRTCapable ;
+	pg:mainInput <https://aethelburg.network/lv2/aethel-formel-fx#in> ;
+	pg:mainOutput <https://aethelburg.network/lv2/aethel-formel-fx#out> ;
+	rdfs:comment "Real-Time Mathematical DSP Effect with ADAA & 8x Polyphase Anti-Aliasing." ;
+
+	lv2:port [
+		a lv2:AudioPort , lv2:InputPort ; lv2:index 0 ; lv2:symbol "in_l" ; lv2:name "In Left" ;
+		pg:group <https://aethelburg.network/lv2/aethel-formel-fx#in> ; lv2:designation pg:left ;
+	] , [
+		a lv2:AudioPort , lv2:InputPort ; lv2:index 1 ; lv2:symbol "in_r" ; lv2:name "In Right" ;
+		pg:group <https://aethelburg.network/lv2/aethel-formel-fx#in> ; lv2:designation pg:right ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ; lv2:index 2 ; lv2:symbol "out_l" ; lv2:name "Out Left" ;
+		pg:group <https://aethelburg.network/lv2/aethel-formel-fx#out> ; lv2:designation pg:left ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ; lv2:index 3 ; lv2:symbol "out_r" ; lv2:name "Out Right" ;
+		pg:group <https://aethelburg.network/lv2/aethel-formel-fx#out> ; lv2:designation pg:right ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 4 ; lv2:symbol "p1" ; lv2:name "Formula Var 1" ;
+		lv2:default 50.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 5 ; lv2:symbol "p2" ; lv2:name "Formula Var 2" ;
+		lv2:default 50.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 6 ; lv2:symbol "p3" ; lv2:name "Formula Var 3" ;
+		lv2:default 50.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 7 ; lv2:symbol "p4" ; lv2:name "Formula Var 4" ;
+		lv2:default 50.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 8 ; lv2:symbol "p5" ; lv2:name "Formula Var 5" ;
+		lv2:default 50.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 9 ; lv2:symbol "p6" ; lv2:name "Formula Var 6" ;
+		lv2:default 50.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 10 ; lv2:symbol "in_db" ; lv2:name "Input Drive" ;
+		lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 24.0 ; units:unit units:db ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 11 ; lv2:symbol "mix" ; lv2:name "Dry / Wet Mix" ;
+		lv2:default 100.0 ; lv2:minimum 0.0 ; lv2:maximum 100.0 ; units:unit units:pc ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 12 ; lv2:symbol "out_db" ; lv2:name "Output Gain" ;
+		lv2:default 0.0 ; lv2:minimum -24.0 ; lv2:maximum 12.0 ; units:unit units:db ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 13 ; lv2:symbol "formula" ; lv2:name "Formula Preset" ;
+		lv2:default 0.0 ; lv2:minimum 0.0 ; lv2:maximum 7.0 ; lv2:portProperty lv2:integer , lv2:enumeration ;
+		lv2:scalePoint [ rdfs:label "ADAA Tube Sat"     ; rdf:value 0.0 ; ] ,
+		               [ rdfs:label "Buchla Wavefold"   ; rdf:value 1.0 ; ] ,
+		               [ rdfs:label "Chebyshev Exciter" ; rdf:value 2.0 ; ] ,
+		               [ rdfs:label "Dynamic VCA Comp"  ; rdf:value 3.0 ; ] ,
+		               [ rdfs:label "Stereo Flange Comb"; rdf:value 4.0 ; ] ,
+		               [ rdfs:label "Resonant Auto-Wah" ; rdf:value 5.0 ; ] ,
+		               [ rdfs:label "LoFi Crush Clip"   ; rdf:value 6.0 ; ] ,
+		               [ rdfs:label "Haas Stereo Tilt"  ; rdf:value 7.0 ; ] ;
+	] , [
+		a lv2:InputPort , lv2:ControlPort ; lv2:index 14 ; lv2:symbol "oversampling" ; lv2:name "Oversampling" ;
+		lv2:default 2.0 ; lv2:minimum 0.0 ; lv2:maximum 3.0 ; lv2:portProperty lv2:integer , lv2:enumeration ;
+		lv2:scalePoint [ rdfs:label "1x Direct" ; rdf:value 0.0 ; ] ,
+		               [ rdfs:label "2x Poly"   ; rdf:value 1.0 ; ] ,
+		               [ rdfs:label "4x Poly"   ; rdf:value 2.0 ; ] ,
+		               [ rdfs:label "8x Ultra"  ; rdf:value 3.0 ; ] ;
+	] .

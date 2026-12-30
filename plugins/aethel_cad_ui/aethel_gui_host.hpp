@@ -3,6 +3,7 @@
 #include "aethel_cad_ui.hpp"
 #include <clap/clap.h>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 
@@ -13,6 +14,8 @@ void cocoa_destroy_view(void *view_handle);
 void cocoa_show_view(void *view_handle, bool show);
 void cocoa_resize_view(void *view_handle, uint32_t w, uint32_t h);
 void cocoa_request_redraw(void *view_handle);
+std::string cocoa_get_clipboard();
+void cocoa_set_clipboard(const std::string &text);
 } // namespace aethel_ui
 #elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -26,9 +29,79 @@ void cocoa_request_redraw(void *view_handle);
 #else
 #include <dlfcn.h>
 #include <cstdint>
+#include <cstdio>
 #endif
 
 namespace aethel_ui {
+
+// Cross-platform zero-dependency clipboard helpers for formula paste/copy
+inline std::string read_clipboard_text() {
+#if defined(__APPLE__)
+    return cocoa_get_clipboard();
+#elif defined(_WIN32)
+    std::string out;
+    if (OpenClipboard(nullptr)) {
+        if (HANDLE h = GetClipboardData(CF_TEXT)) {
+            if (const char *p = static_cast<const char *>(GlobalLock(h))) {
+                out.assign(p);
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+    }
+    return out;
+#else
+    static constexpr const char *kCmds[] = {
+        "wl-paste -n 2>/dev/null",
+        "xclip -o -selection clipboard 2>/dev/null",
+        "xsel -ob 2>/dev/null"
+    };
+    for (const char *cmd : kCmds) {
+        FILE *fp = popen(cmd, "r");
+        if (!fp) continue;
+        std::string out;
+        char buf[512];
+        while (size_t n = std::fread(buf, 1, sizeof(buf), fp)) {
+            out.append(buf, n);
+            if (out.size() > 4096) break;
+        }
+        const int rc = pclose(fp);
+        if (rc == 0 && !out.empty()) return out;
+    }
+    return {};
+#endif
+}
+
+inline void write_clipboard_text(const std::string &text) {
+#if defined(__APPLE__)
+    cocoa_set_clipboard(text);
+#elif defined(_WIN32)
+    if (OpenClipboard(nullptr)) {
+        EmptyClipboard();
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1);
+        if (hg) {
+            if (void *dst = GlobalLock(hg)) {
+                std::memcpy(dst, text.c_str(), text.size() + 1);
+                GlobalUnlock(hg);
+            }
+            SetClipboardData(CF_TEXT, hg);
+        }
+        CloseClipboard();
+    }
+#else
+    static constexpr const char *kCmds[] = {
+        "wl-copy 2>/dev/null",
+        "xclip -i -selection clipboard 2>/dev/null",
+        "xsel -ib 2>/dev/null"
+    };
+    for (const char *cmd : kCmds) {
+        FILE *fp = popen(cmd, "w");
+        if (!fp) continue;
+        std::fwrite(text.data(), 1, text.size(), fp);
+        if (pclose(fp) == 0) return;
+    }
+#endif
+}
 
 // ============================================================================
 // NativeWindowBridge — Zero-Dependency Cross-Platform CLAP_EXT_GUI Blitter
@@ -90,6 +163,8 @@ public:
         return true;
     }
 
+    AethelCadUi *ui() noexcept { return m_ui.get(); }
+
     void set_dpi_scale(float dpi) {
         if (m_ui) m_ui->set_backing_scale(std::max(1.5f, dpi));
     }
@@ -115,6 +190,7 @@ public:
         if (m_hwnd) {
             SetWindowPos(m_hwnd, nullptr, 0, 0, static_cast<int>(nw), static_cast<int>(nh),
                          SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+            m_win_dirty = true;
             if (blit_now) InvalidateRect(m_hwnd, nullptr, FALSE);
         }
 #elif defined(__APPLE__)
@@ -168,7 +244,11 @@ public:
     bool show() {
         m_visible = true;
 #if defined(_WIN32)
-        if (m_hwnd) { ShowWindow(m_hwnd, SW_SHOW); InvalidateRect(m_hwnd, nullptr, FALSE); }
+        if (m_hwnd) {
+            m_win_dirty = true;
+            ShowWindow(m_hwnd, SW_SHOW);
+            InvalidateRect(m_hwnd, nullptr, FALSE);
+        }
 #elif defined(__APPLE__)
         if (m_cocoa_view) { cocoa_show_view(m_cocoa_view, true); cocoa_request_redraw(m_cocoa_view); }
 #else
@@ -200,7 +280,8 @@ public:
         if (timer_id != m_timer_id || !m_visible || !m_ui) return;
 #if defined(_WIN32)
         if (m_hwnd) {
-            m_ui->render(0.033f);
+            m_win_pending_dt = std::min(0.1f, m_win_pending_dt + 0.033f);
+            m_win_dirty = true;
             InvalidateRect(m_hwnd, nullptr, FALSE);
         }
 #elif defined(__APPLE__)
@@ -232,6 +313,7 @@ public:
             DestroyWindow(m_hwnd);
             m_hwnd = nullptr;
         }
+        destroy_win32_dib();
 #elif defined(__APPLE__)
         if (m_cocoa_view) {
             cocoa_destroy_view(m_cocoa_view);
@@ -278,6 +360,60 @@ private:
     }
 
 #if defined(_WIN32)
+    // Offscreen 32-bit top-down DIBSection for single atomic flicker-free BitBlt!
+    bool ensure_win32_dib(HDC ref_dc, int w, int h) noexcept {
+        if (w <= 0 || h <= 0) return false;
+        if (m_mem_dc && m_dib_bmp && m_dib_bits && m_dib_w == w && m_dib_h == h) return true;
+        if (!m_mem_dc) {
+            m_mem_dc = CreateCompatibleDC(ref_dc);
+            if (!m_mem_dc) return false;
+        }
+        if (m_dib_bmp) {
+            if (m_old_bmp) { SelectObject(m_mem_dc, m_old_bmp); m_old_bmp = nullptr; }
+            DeleteObject(m_dib_bmp);
+            m_dib_bmp = nullptr;
+            m_dib_bits = nullptr;
+        }
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth       = w;
+        bmi.bmiHeader.biHeight      = -h; // top-down BGRA matches CadCanvas::pack_bgra 1:1
+        bmi.bmiHeader.biPlanes      = 1;
+        bmi.bmiHeader.biBitCount    = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void *bits = nullptr;
+        m_dib_bmp = CreateDIBSection(m_mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!m_dib_bmp || !bits) {
+            if (m_dib_bmp) { DeleteObject(m_dib_bmp); m_dib_bmp = nullptr; }
+            m_dib_bits = nullptr;
+            m_dib_w = m_dib_h = 0;
+            return false;
+        }
+        m_old_bmp  = static_cast<HBITMAP>(SelectObject(m_mem_dc, m_dib_bmp));
+        m_dib_bits = static_cast<uint32_t *>(bits);
+        m_dib_w    = w;
+        m_dib_h    = h;
+        m_win_dirty = true;
+        return true;
+    }
+
+    void destroy_win32_dib() noexcept {
+        if (m_mem_dc && m_old_bmp) {
+            SelectObject(m_mem_dc, m_old_bmp);
+            m_old_bmp = nullptr;
+        }
+        if (m_dib_bmp) {
+            DeleteObject(m_dib_bmp);
+            m_dib_bmp = nullptr;
+        }
+        if (m_mem_dc) {
+            DeleteDC(m_mem_dc);
+            m_mem_dc = nullptr;
+        }
+        m_dib_bits = nullptr;
+        m_dib_w = m_dib_h = 0;
+    }
+
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         auto *self = reinterpret_cast<NativeWindowBridge *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (msg == WM_NCCREATE) {
@@ -290,10 +426,21 @@ private:
         switch (msg) {
             case WM_TIMER:
                 if (self->m_visible) {
-                    self->m_ui->render(0.033f);
+                    self->m_win_pending_dt = std::min(0.1f, self->m_win_pending_dt + 0.033f);
+                    self->m_win_dirty = true;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 return 0;
+            case WM_SIZE: {
+                const int nw = static_cast<int>(LOWORD(lp));
+                const int nh = static_cast<int>(HIWORD(lp));
+                if (nw >= 64 && nh >= 64 && (nw != self->m_ui->width() || nh != self->m_ui->height())) {
+                    self->m_ui->set_viewport_size(nw, nh);
+                    self->m_win_dirty = true;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
             case WM_PAINT: {
                 PAINTSTRUCT ps{};
                 HDC hdc = BeginPaint(hwnd, &ps);
@@ -303,56 +450,97 @@ private:
                 const int dh = std::max(1, static_cast<int>(rc.bottom - rc.top));
                 if (dw != self->m_ui->width() || dh != self->m_ui->height()) {
                     self->m_ui->set_viewport_size(dw, dh);
-                    self->m_ui->render(0.0f);
+                    self->m_win_dirty = true;
                 }
-                const auto &cv = self->m_ui->canvas();
-                const auto &bg = self->m_ui->palette().bg;
-                HBRUSH br = CreateSolidBrush(RGB(bg.r, bg.g, bg.b));
-                FillRect(hdc, &rc, br);
-                DeleteObject(br);
-                BITMAPINFO bmi{};
-                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                bmi.bmiHeader.biWidth = cv.width();
-                bmi.bmiHeader.biHeight = -cv.height(); // top-down
-                bmi.bmiHeader.biPlanes = 1;
-                bmi.bmiHeader.biBitCount = 32;
-                bmi.bmiHeader.biCompression = BI_RGB;
-                SetStretchBltMode(hdc, HALFTONE);
-                SetBrushOrgEx(hdc, 0, 0, nullptr);
-                StretchDIBits(hdc, self->m_ui->fit_off_x(), self->m_ui->fit_off_y(),
-                              self->m_ui->fit_width(), self->m_ui->fit_height(),
-                              0, 0, cv.width(), cv.height(),
-                              cv.data(), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                if (self->ensure_win32_dib(hdc, dw, dh)) {
+                    if (self->m_win_dirty || self->m_win_pending_dt > 0.0f) {
+                        const float dt = std::min(0.1f, self->m_win_pending_dt);
+                        self->m_win_pending_dt = 0.0f;
+                        self->m_win_dirty = false;
+                        self->m_ui->render(dt);
+                        self->m_ui->canvas().downsample_to_ptr(self->m_dib_bits, dw, dh);
+                    }
+                    // Single atomic 1:1 hardware-accelerated BitBlt (zero FillRect wipe, zero StretchDIBits!)
+                    BitBlt(hdc, 0, 0, dw, dh, self->m_mem_dc, 0, 0, SRCCOPY);
+                }
                 EndPaint(hwnd, &ps);
                 return 0;
             }
             case WM_LBUTTONDOWN:
             case WM_LBUTTONDBLCLK:
+                SetFocus(hwnd);
                 SetCapture(hwnd);
                 self->m_ui->on_mouse_down(static_cast<float>(GET_X_LPARAM(lp)),
                                           static_cast<float>(GET_Y_LPARAM(lp)),
                                           (wp & MK_SHIFT) != 0, false);
-                self->m_ui->render(0.0f);
+                self->m_win_dirty = true;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
+            case WM_KEYDOWN: {
+                const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                uint32_t kc = Key_None;
+                char ch = 0;
+                switch (wp) {
+                    case VK_BACK:   kc = Key_Backspace; break;
+                    case VK_TAB:    kc = Key_Tab;       break;
+                    case VK_RETURN: kc = Key_Return;    break;
+                    case VK_ESCAPE: kc = Key_Escape;    break;
+                    case VK_LEFT:   kc = Key_Left;      break;
+                    case VK_RIGHT:  kc = Key_Right;     break;
+                    case VK_UP:     kc = Key_Up;        break;
+                    case VK_DOWN:   kc = Key_Down;      break;
+                    case VK_HOME:   kc = Key_Home;      break;
+                    case VK_END:    kc = Key_End;       break;
+                    case VK_DELETE: kc = Key_Delete;    break;
+                    default:
+                        if (ctrl && wp >= 'A' && wp <= 'Z') {
+                            ch = static_cast<char>(wp - 'A' + 'a');
+                        }
+                        break;
+                }
+                if ((kc != Key_None || ch != 0) && self->m_ui->on_key_down(kc, ch, ctrl, shift)) {
+                    self->m_win_dirty = true;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
+            case WM_CHAR: {
+                const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                if (!ctrl && wp >= 32 && wp <= 126) {
+                    if (self->m_ui->on_key_down(Key_None, static_cast<char>(wp), false, shift)) {
+                        self->m_win_dirty = true;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        return 0;
+                    }
+                }
+                return DefWindowProcW(hwnd, msg, wp, lp);
+            }
             case WM_RBUTTONDOWN:
                 self->m_ui->on_mouse_down(static_cast<float>(GET_X_LPARAM(lp)),
                                           static_cast<float>(GET_Y_LPARAM(lp)),
                                           (wp & MK_SHIFT) != 0, true);
-                self->m_ui->render(0.0f);
+                self->m_win_dirty = true;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_MOUSEMOVE:
                 self->m_ui->on_mouse_move(static_cast<float>(GET_X_LPARAM(lp)),
                                           static_cast<float>(GET_Y_LPARAM(lp)),
                                           (wp & MK_SHIFT) != 0);
-                self->m_ui->render(0.0f);
+                self->m_win_dirty = true;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_LBUTTONUP:
-                ReleaseCapture();
+                if (GetCapture() == hwnd) ReleaseCapture();
                 self->m_ui->on_mouse_up();
-                self->m_ui->render(0.0f);
+                self->m_win_dirty = true;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            case WM_CAPTURECHANGED:
+                self->m_ui->on_mouse_up();
+                self->m_win_dirty = true;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             case WM_MOUSEWHEEL: {
@@ -361,7 +549,7 @@ private:
                 const float delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / 120.0f;
                 self->m_ui->on_mouse_wheel(static_cast<float>(pt.x), static_cast<float>(pt.y),
                                            delta, (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) != 0);
-                self->m_ui->render(0.0f);
+                self->m_win_dirty = true;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -376,28 +564,57 @@ private:
         HINSTANCE hinst = nullptr;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(&wnd_proc), &hinst);
+        // Prevent DAW container (e.g. Ableton Live 12) from erasing over our child plugin HWND!
+        const LONG_PTR pstyle = GetWindowLongPtrW(parent, GWL_STYLE);
+        if ((pstyle & WS_CLIPCHILDREN) == 0) {
+            SetWindowLongPtrW(parent, GWL_STYLE, pstyle | WS_CLIPCHILDREN);
+        }
+
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.style = CS_DBLCLKS;
         wc.lpfnWndProc = wnd_proc;
         wc.hInstance = hinst;
+        wc.hbrBackground = nullptr;
         wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW
         wc.lpszClassName = L"AethelCadPluginWnd";
         RegisterClassExW(&wc);
 
+        int init_w = m_ui->width();
+        int init_h = m_ui->height();
+        RECT prc{};
+        if (GetClientRect(parent, &prc)) {
+            const int pw = static_cast<int>(prc.right - prc.left);
+            const int ph = static_cast<int>(prc.bottom - prc.top);
+            if (pw >= 160 && ph >= 120) {
+                init_w = pw;
+                init_h = ph;
+                m_ui->set_viewport_size(init_w, init_h);
+            }
+        }
+
         m_hwnd = CreateWindowExW(
             0, L"AethelCadPluginWnd", L"",
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-            0, 0, m_ui->width(), m_ui->height(),
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            0, 0, init_w, init_h,
             parent, nullptr, hinst, this);
         if (!m_hwnd) return false;
-        m_ui->render(0.0f);
+        m_win_dirty = true;
+        m_win_pending_dt = 0.0f;
+        // Single clean 30 Hz Win32 timer (never race a duplicate CLAP host timer against WM_TIMER!)
         SetTimer(m_hwnd, 1, 33, nullptr);
-        register_host_callbacks();
         return true;
     }
 
     HWND m_hwnd{nullptr};
+    HDC m_mem_dc{nullptr};
+    HBITMAP m_dib_bmp{nullptr};
+    HBITMAP m_old_bmp{nullptr};
+    uint32_t *m_dib_bits{nullptr};
+    int m_dib_w{0};
+    int m_dib_h{0};
+    bool m_win_dirty{true};
+    float m_win_pending_dt{0.0f};
 
 #elif defined(__APPLE__)
     void *m_cocoa_view{nullptr};
@@ -441,9 +658,25 @@ private:
         char is_hint;
         int same_screen;
     };
+    struct XKeyEventStub {
+        int type;
+        unsigned long serial;
+        int send_event;
+        void *display;
+        unsigned long window;
+        unsigned long root;
+        unsigned long subwindow;
+        unsigned long time;
+        int x, y;
+        int x_root, y_root;
+        unsigned int state;
+        unsigned int keycode;
+        int same_screen;
+    };
     union XEventStub {
         int type;
         XAnyEventStub xany;
+        XKeyEventStub xkey;
         XButtonEventStub xbutton;
         XMotionEventStub xmotion;
         long pad[24];
@@ -501,6 +734,8 @@ private:
         int (*XResizeWindow)(void *, unsigned long, unsigned int, unsigned int){nullptr};
         int (*XGetGeometry)(void *, unsigned long, unsigned long *, int *, int *,
                             unsigned int *, unsigned int *, unsigned int *, unsigned int *){nullptr};
+        int (*XLookupString)(XKeyEventStub *, char *, int, unsigned long *, void *){nullptr};
+        int (*XSetInputFocus)(void *, unsigned long, int, unsigned long){nullptr};
     } m_x11;
     int m_x11_fd{-1};
     bool m_has_fd{false};
@@ -534,6 +769,8 @@ private:
         LOAD_X(XResizeWindow);
         LOAD_X(XGetGeometry);
         #undef LOAD_X
+        m_x11.XLookupString  = reinterpret_cast<decltype(m_x11.XLookupString)>(dlsym(m_x11.lib, "XLookupString"));
+        m_x11.XSetInputFocus = reinterpret_cast<decltype(m_x11.XSetInputFocus)>(dlsym(m_x11.lib, "XSetInputFocus"));
         return true;
     }
 
@@ -558,8 +795,8 @@ private:
             0, 0x0B0C0F, 0x0B0C0F);
         if (!m_x11.win) { detach_x11(); return false; }
 
-        // ExposureMask (1<<15) | ButtonPressMask (1<<2) | ButtonReleaseMask (1<<3) | PointerMotionMask (1<<6)
-        constexpr long kMask = (1L << 15) | (1L << 2) | (1L << 3) | (1L << 6);
+        // KeyPressMask (1<<0) | ExposureMask (1<<15) | ButtonPressMask (1<<2) | ButtonReleaseMask (1<<3) | PointerMotionMask (1<<6)
+        constexpr long kMask = (1L << 0) | (1L << 15) | (1L << 2) | (1L << 3) | (1L << 6);
         m_x11.XSelectInput(m_x11.dpy, m_x11.win, kMask);
         m_x11.gc = m_x11.XCreateGC(m_x11.dpy, m_x11.win, 0, nullptr);
 
@@ -618,11 +855,49 @@ private:
                 continue;
             }
             flush_motion();
-            if (ev.type == 4) { // ButtonPress
+            if (ev.type == 2) { // KeyPress
+                if (m_x11.XLookupString) {
+                    char buf[16]{};
+                    unsigned long ks = 0;
+                    const int n = m_x11.XLookupString(&ev.xkey, buf, static_cast<int>(sizeof(buf) - 1), &ks, nullptr);
+                    const bool shift = (ev.xkey.state & 1u) != 0;
+                    const bool ctrl  = (ev.xkey.state & 4u) != 0;
+                    uint32_t kc = Key_None;
+                    char ch = 0;
+                    switch (ks) {
+                        case 0xFF08ul: kc = Key_Backspace; break;
+                        case 0xFF09ul: kc = Key_Tab;       break;
+                        case 0xFF0Dul:
+                        case 0xFF8Dul: kc = Key_Return;    break;
+                        case 0xFF1Bul: kc = Key_Escape;    break;
+                        case 0xFF51ul: kc = Key_Left;      break;
+                        case 0xFF52ul: kc = Key_Up;        break;
+                        case 0xFF53ul: kc = Key_Right;     break;
+                        case 0xFF54ul: kc = Key_Down;      break;
+                        case 0xFF50ul: kc = Key_Home;      break;
+                        case 0xFF57ul: kc = Key_End;       break;
+                        case 0xFFFFul: kc = Key_Delete;    break;
+                        default:
+                            if (ctrl && ks >= 0x20ul && ks <= 0x7Eul) {
+                                ch = static_cast<char>(ks);
+                                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                            } else if (n > 0 && static_cast<unsigned char>(buf[0]) >= 32u && static_cast<unsigned char>(buf[0]) <= 126u) {
+                                ch = buf[0];
+                            }
+                            break;
+                    }
+                    if (kc != Key_None || ch != 0) {
+                        m_ui->on_key_down(kc, ch, ctrl, shift);
+                    }
+                }
+            } else if (ev.type == 4) { // ButtonPress
                 const bool shift = (ev.xbutton.state & 1u) != 0;
                 const float x = static_cast<float>(ev.xbutton.x);
                 const float y = static_cast<float>(ev.xbutton.y);
-                if (ev.xbutton.button == 1) m_ui->on_mouse_down(x, y, shift, false);
+                if (ev.xbutton.button == 1) {
+                    if (m_x11.XSetInputFocus) m_x11.XSetInputFocus(m_x11.dpy, m_x11.win, 2 /*RevertToParent*/, 0 /*CurrentTime*/);
+                    m_ui->on_mouse_down(x, y, shift, false);
+                }
                 else if (ev.xbutton.button == 3) m_ui->on_mouse_down(x, y, shift, true);
                 else if (ev.xbutton.button == 4) m_ui->on_mouse_wheel(x, y, +1.0f, shift);
                 else if (ev.xbutton.button == 5) m_ui->on_mouse_wheel(x, y, -1.0f, shift);

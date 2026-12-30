@@ -1,0 +1,122 @@
+# X01 Aethel FORMEL — ARCHIVE VOL. 02: FM, PHASE DISTORTION, WEST COAST & FORMANTS (12 Canonical Voices)
+# Historic reference equations (1973-1990s) — Drop into ~/.config/aethel-audio/formulas/
+
+cat=02 FM
+name=DX7 ELECTRIC PIANO
+kind=synth
+os=2
+aux1=0.005
+aux2=0.68
+out=+0.5
+formula=tine = sin(w*14.0)*exp(-t*18.0)*bell[0..4=1.8]*vel; body_m = sin(w*1.0 + fb[0..1.5=0.25]*prev)*index[0..5=1.6]*exp(-t*3.2); out = (0.75*sin(w + body_m) + 0.3*sin(w + tine))*env
+notes=1983 Yamaha DX7 E.Piano 1: 14:1 fast-decaying tine harmonic layered over warm 1:1 fundamental FM body.
+---
+cat=02 FM
+name=DX7 LATELY SOLID BASS
+kind=synth
+os=2
+aux1=0.005
+aux2=0.34
+out=0.0
+formula=m1 = sin(w*2.0 + fb[0..2.2=0.85]*prev); m2 = sin(w*1.0 + 1.8*exp(-t*12.0)*m1); c = sin(w + index[0..7=3.4]*exp(-t*6.5)*m2); out = lp(adaa_tanh(drive[0.8..5=1.8]*c), tone[400..12000=3600], 0.8)*env
+notes=1987 Yamaha TX81Z Lately Bass: 3-operator stacked FM punch with self-feedback snap for house and techno.
+---
+cat=02 FM
+name=TZFM GLASS BELL
+kind=synth
+os=2
+aux1=0.005
+aux2=0.72
+out=-1.0
+formula=m = sin(w*ratio[0.5..9=2.756] + fb[0..2=0.22]*prev + ch*0.03); c = sin(w + index[0..12=4.8]*pow(env, 1.4)*m); out = hp(adaa_tanh(1.3*c), 80, 0.7)*env
+notes=Through-Zero Linear FM: inharmonic 2.756:1 ratio produces crystal glass & tubular bell partials with zero drift.
+---
+cat=02 FM
+name=BUCHLA 259 COMPLEX
+kind=synth
+os=2
+aux1=0.02
+aux2=0.52
+out=+1.0
+formula=m = sin(w*ratio[0.25..6=1.5]); fm = sin(w + fm_amt[0..6=1.6]*env*m) + sym[-0.6..0.6=0.12]; fld = adaa_fold(fm*fold[1..10=3.8]*(0.3+0.9*env)); out = lp(fld, cutoff[200..16000=4600]*(0.25+1.5*env), 0.9)*env
+notes=1978 Buchla 259 Complex Waveform Generator: FM principal oscillator into asymmetric ADAA timbre wavefolder.
+---
+cat=02 FM
+name=BUCHLA 292 VACTROL PING
+kind=synth
+os=2
+aux1=0.005
+aux2=0.46
+out=0.0
+formula=vac = exp(-t*damp[1.5..24=6.5])*0.65 + exp(-t*damp*0.24)*0.35; o = sin(w + idx[0..5=2.1]*vac*sin(w*ratio[1..5=2.41])); fld = adaa_fold(o*fold[1..7=2.6]*vac); out = lp(fld, 120 + tone[600..14000=5800]*vac*vac, 1.25)*vac
+notes=1973 Buchla 292 Low-Pass Gate: two-stage nonlinear vactrol optical decay coupling both filter cutoff and amplitude.
+---
+cat=02 FM
+name=SERGE WAVE MULTIPLIER
+kind=synth
+os=2
+aux1=0.02
+aux2=0.50
+out=+0.5
+formula=s = tri(phase) + odd[0..1=0.3]*sine(phase*2); w1 = adaa_fold(s*drive[1..12=4.5]*(0.3+env)); w2 = adaa_tanh(w1*2.2 + bias[-0.7..0.7=0.15]); out = lp(w2, cutoff[250..16000=6800], 0.85)*env
+notes=1975 Serge VCM Wave Multiplier: odd-harmonic triangle folding cascaded into biased tanh warmth.
+---
+cat=02 FM
+name=CASIO CZ-101 SAW PD
+kind=synth
+os=2
+aux1=0.02
+aux2=0.52
+out=+1.5
+formula=d = clamp(warp[0.04..0.48=0.12] + 0.35*(1-env), 0.03, 0.49); wp = phase<d ? 0.5*phase/d : 0.5 + 0.5*(phase-d)/(1-d); out = adaa_tanh(drive[0.8..5=1.6]*cos(tau*wp))*env
+notes=1984 Casio CZ-101: exact piecewise-linear cosine Phase Distortion generating bright alias-free saw spectra.
+---
+cat=02 FM
+name=CASIO CZ RESONANT PD
+kind=synth
+os=2
+aux1=0.01
+aux2=0.46
+out=+6.5
+formula=h = res_harm[1..12=4.5]*(0.4 + envamt[0..2=1.1]*env); win = 0.5*(1 - cos(w)); y = (cos(w*h) - 1.0)*win; out = adaa_tanh(drive[0.6..4=1.5]*y)*env
+notes=1984 Casio CZ Resonant Waveform: window-synced harmonic carrier creating classic digital filter-sweep resonance.
+---
+cat=02 FM
+name=FORMANT VOWEL CHOIR
+kind=synth
+os=2
+aux1=0.18
+aux2=0.68
+out=-5.5
+formula=v = vowel[0..1=0.35]; f1 = lerp(730, 300, v); f2 = lerp(1090, 2290, v); f3 = lerp(2440, 3010, v); src = 0.6*saw(phase) + 0.4*saw(phase*(1+detune[0..0.02=0.008])+0.27+ch*0.01); out = (bp(src, f1, q[3..14=7.5]) + 0.75*bp(src, f2, q) + 0.45*bp(src, f3, q*0.9))*env*1.6
+notes=3-band parallel vocal tract resonator bank morphing smoothly from dark Ah (730/1090/2440 Hz) to bright Ee.
+---
+cat=02 FM
+name=RISSET INFINITE BELL
+kind=synth
+os=2
+aux1=0.005
+aux2=0.82
+out=+3.5
+formula=d = decay[0.4..5=1.6]; s = sin(w*0.56)*exp(-t*0.8*d) + 0.7*sin(w*0.92+0.5)*exp(-t*1.1*d) + 0.65*sin(w*1.19)*exp(-t*1.4*d) + 0.55*sin(w*1.71+ch*0.2)*exp(-t*1.9*d) + 0.45*sin(w*2.76)*exp(-t*2.7*d) + 0.35*sin(w*4.07)*exp(-t*3.8*d); out = adaa_tanh(drive[0.5..4=1.3]*s*0.42)*env
+notes=1969 Jean-Claude Risset additive harmonic bell: 6 inharmonic partials with staggered independent exponential decays.
+---
+cat=02 FM
+name=METALLIC GONG FM
+kind=synth
+os=2
+aux1=0.01
+aux2=0.78
+out=-0.5
+formula=m1 = sin(w*1.4142 + ch*0.4); m2 = sin(w*2.2361 + idx[0..8=3.6]*env*m1); out = bp(adaa_tanh(drive[0.8..6=2.2]*sin(w*0.7071 + idx*m2)), tone[200..9000=1800], res[0.5..5=1.1])*env
+notes=Irrational sqrt(2) and sqrt(5) nested FM modulators producing dense bronze gong and cinematic industrial hits.
+---
+cat=02 FM
+name=CHORD STAB DUB MINOR
+kind=synth
+os=2
+aux1=0.01
+aux2=0.42
+out=-4.0
+formula=s = 0.34*saw(phase) + 0.33*saw(phase*1.1892 + 0.19) + 0.33*saw(phase*1.4983 + 0.41 + ch*0.01); fc = cutoff[120..12000=780]*(0.25 + snap[0..8=4.2]*env*env); out = lp(adaa_tanh(drive[0.5..7=2.4]*s), fc, res[0.7..7=2.6])*env
+notes=1-finger Berlin minor triad chord stab (root + minor 3rd + 5th) into snappy saturated resonant filter.

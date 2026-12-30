@@ -302,24 +302,28 @@ struct AethelWebStudio {
         for (int i = 0; i < n; ++i) {
             step_auto_seq();
 
-            // 1. Source Generation
+            // 1. Source Generation (calibrated to consistent studio headroom before Insert FX!)
             float sl = 0.0f, sr_ = 0.0f;
             if (source_id == 0) {
                 koerper.process_sample(p_koerper,
                     static_cast<int32_t>(std::lround(p_koerper[12])),
                     aethel_koerper::VoiceAllocMode::Poly8, &koerper_tel, sl, sr_);
+                sl *= 0.95f; sr_ *= 0.95f; // KÖRPER now gain-staged cleanly internally (~-14.3 LUFS, ~12 dB crest!)
             } else if (source_id == 1) {
                 glassfm.process_sample(p_glassfm[0], p_glassfm[1], p_glassfm[2],
                     p_glassfm[3], p_glassfm[4], p_glassfm[5],
                     static_cast<int32_t>(std::lround(p_glassfm[6])),
                     aethel_glassfm::VoiceAllocMode::Poly8, sl, sr_);
+                sl *= 0.58f; sr_ *= 0.58f; // Match studio headroom (~-12.6 LUFS)
             } else if (source_id == 2) {
                 karplus.process_sample(p_karplus[0], p_karplus[1], p_karplus[2],
                     p_karplus[3], p_karplus[4], p_karplus[5],
                     static_cast<int32_t>(std::lround(p_karplus[6])),
                     aethel_karplus::VoiceAllocMode::Poly8, sl, sr_);
+                sl *= 1.15f; sr_ *= 1.15f; // Match studio headroom (~-16 LUFS)
             } else {
                 drums.process_sample(sl, sr_);
+                sl *= 0.62f; sr_ *= 0.62f; // Eliminate +1.5 dBTP drum transient hard-clips
             }
 
             // 2. Insert FX Chain (6 Real C++20 FX Plugins!)
@@ -357,12 +361,20 @@ struct AethelWebStudio {
             }
 
             // 3. Master P04 Aethel METER (Calibrated BS.1770-4 LUFS + 4x True Peak!)
-            // Comfortable browser headphone headroom (~ -11 LUFS, never clipping ears)
-            float ml = fl * 0.72f, mr = fr * 0.72f;
+            // Clean -12 to -14 LUFS browser headroom + smooth C1 soft ceiling (zero hard-clipping / zero OS limiter slam)
+            auto soft_ceil = [](float x) noexcept -> float {
+                if (!std::isfinite(x)) return 0.0f;
+                const float ax = std::fabs(x);
+                if (ax <= 0.82f) return x;
+                const float s = (x >= 0.0f) ? 1.0f : -1.0f;
+                return s * (0.82f + 0.10f * std::tanh((ax - 0.82f) / 0.10f));
+            };
+            float ml = soft_ceil(fl * 0.88f);
+            float mr = soft_ceil(fr * 0.88f);
             meter.process_sample(ml, mr, 0.0f, 0.0f, ml, mr);
 
-            out_l[i] = std::isfinite(ml) ? std::clamp(ml, -0.96f, 0.96f) : 0.0f;
-            out_r[i] = std::isfinite(mr) ? std::clamp(mr, -0.96f, 0.96f) : 0.0f;
+            out_l[i] = ml;
+            out_r[i] = mr;
         }
         last_gr_db = gr_acc;
         koerper.publish_telemetry(koerper_tel, 0.0f, 0.0f);

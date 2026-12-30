@@ -1,5 +1,6 @@
 #include "plugins/aethel_cad_ui/aethel_cad_ui.hpp"
 #include "plugins/aethel_cad_ui/aethel_cad_widgets.hpp"
+#include "plugins/aethel_cad_ui/aethel_cad_modules.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -79,9 +80,9 @@ int main() {
     assert(std::abs(params[0] - 0.91) < 1e-4);
     assert(sp.routing.load() == 2 && sp.hq_2x.load() == true);
 
-    // Re-open menu and click inline [X] delete button on right edge of user preset row
+    // Re-open menu and click inline [X] delete button on right edge of user preset row (mr.w=300 -> x~286)
     ui.on_mouse_down(100.0f, 49.0f, false, false);
-    ui.on_mouse_down(226.0f, 138.0f, false, false);
+    ui.on_mouse_down(286.0f, 138.0f, false, false);
     assert(ui.user_preset_count() == 0);
 
     // 3. Test Scientific CAD Widgets (FFT, GR History, Stereo Vectorscope, Interactive Nodes)
@@ -131,7 +132,65 @@ int main() {
     assert(np.hit_test(plot, nodes, n1x + 2.0f, n1y - 1.0f) == 1);
     np.draw_nodes(cv, plot, pal, nodes, 1, -1);
 
+    // 4. Test CAD Baukasten v3: PrecisionDial drag, VerticalFader, SignalFlowGraph, FormulaTopologyExtractor & XY Pad
+    {
+        double dp[3] = {0.5, 0.5, 0.5};
+        PluginUiSpec dspec{};
+        dspec.catalog_id = "X99";
+        dspec.param_count = 3;
+        dspec.sliders = {
+            {0, "CUTOFF", 0.0, 1.0, 0.5, false, nullptr, ControlKind::PrecisionDial},
+            {1, "LEVEL",  0.0, 1.0, 0.5, false, nullptr, ControlKind::VerticalFader},
+            {2, "STEPS",  0.0, 1.0, 0.5, false, nullptr, ControlKind::SteppedSwitch, 4}
+        };
+        PluginUiCallbacks dcb{};
+        dcb.get_param = [&](uint32_t id) { return dp[id]; };
+        dcb.send_param = [&](UiParamEvent::Type t, uint32_t id, double v) { if (t == UiParamEvent::Change) dp[id] = v; };
+        dcb.format_param = [](uint32_t, double v, char *b, size_t s) { std::snprintf(b, s, "%.0f%%", v * 100.0); };
+        AethelCadUi dui(dspec, dcb);
+        dui.set_viewport_size(640, 464);
+        dui.render(0.033f);
+        // Drag PrecisionDial (cell 0 at bottom-left, y ~ 365) upward -> value increases smoothly without jump!
+        dui.on_mouse_down(80.0f, 370.0f, false, false);
+        assert(std::abs(dp[0] - 0.5) < 1e-4); // No abrupt jump on mousedown
+        dui.on_mouse_move(80.0f, 330.0f, false);
+        assert(dp[0] > 0.75);
+        dui.on_mouse_up();
+
+        // Extract modular signal-flow graph from a complex multi-stage synth formula with feedback
+        std::array<std::string, 6> vnames = {"cutoff", "res", "drive", "fb", "", ""};
+        auto fg = aethel_ui::modules::FormulaTopologyExtractor::extract(
+            "s = saw(phase) + 0.5*pulse(phase*0.5); f = ladder(s, cutoff, res); d = adaa_tanh(f * drive); out = comb(d, 12, fb)",
+            false, vnames);
+        assert(fg.nodes.size() == 4);
+        assert(fg.nodes[0].role == aethel_ui::modules::ModuleRole::Source);
+        assert(fg.nodes[1].role == aethel_ui::modules::ModuleRole::Filter);
+        assert(fg.nodes[2].role == aethel_ui::modules::ModuleRole::Shaper);
+        assert(fg.nodes[3].role == aethel_ui::modules::ModuleRole::Bus);
+        assert(fg.has_global_feedback);
+        assert(fg.module_contains_param(1, 0) && fg.module_contains_param(1, 1)); // cutoff & res inside ladder!
+        fg.draw(cv, {16.0f, 16.0f, 520.0f, 160.0f}, pal, 1, -1, 0, 0.65f);
+        assert(fg.hit_test(fg.nodes[1].rect.cx(), fg.nodes[1].rect.cy()) == 1);
+
+        // Extract FX 1-liner decomposition
+        auto fxg = aethel_ui::modules::FormulaTopologyExtractor::extract("adaa_tanh(drive * lp(x, cutoff))", true, vnames);
+        assert(fxg.nodes.size() >= 3);
+        assert(fxg.nodes[0].role == aethel_ui::modules::ModuleRole::Input);
+        assert(fxg.nodes.back().role == aethel_ui::modules::ModuleRole::Bus);
+
+        // Smart widget suggestion heuristic
+        assert(aethel_ui::modules::suggest_control_kind("cutoff") == ControlKind::PrecisionDial);
+        assert(aethel_ui::modules::suggest_control_kind("wet_mix") == ControlKind::VernierFader);
+        assert(aethel_ui::modules::suggest_control_kind("env_decay") == ControlKind::VernierFader);
+
+        // Modular XY pad render
+        aethel_ui::modules::ModularXyPadWidget xy;
+        xy.push_trail(0.3f, 0.4f);
+        xy.push_trail(0.62f, 0.71f);
+        xy.draw(cv, {16.0f, 16.0f, 340.0f, 180.0f}, pal, 0.62f, 0.71f, "CUTOFF", "RES", "1.4KHZ", "71%", -10.0f, -10.0f);
+    }
+
     std::filesystem::remove_all(tmp_cfg);
-    std::printf("[PASS] Aethel CAD Baukasten v2 (PresetStore, Dropdown, User Presets, FFT, GR, Vectorscope, Nodes) verified.\n");
+    std::printf("[PASS] Aethel CAD Baukasten v3 (Dials, Faders, SignalFlowGraph, TopologyExtractor, XY Pad, FFT, GR, Vectorscope) verified.\n");
     return 0;
 }

@@ -1,0 +1,122 @@
+# X01 Aethel FORMEL — Archival Volume 08: Keys, Berlin Club & Modern Synths
+# 12 Iconic Keys, Club Basses, Dub Chords, Pads & Expressive Instruments (1920–2026)
+
+cat=08 CLUB
+name=RHODES MK1 TINE EP
+kind=synth
+os=2
+aux1=0.01
+aux2=0.68
+out=+2.5
+notes=1965 Harold Rhodes // Bell tine strike, warm fundamental & stereo autopan tremolo
+formula=tine = sin(w*7.0)*exp(-t*28)*bell[0..1=0.45]*vel; body = sin(w) + bark[0..1=0.32]*vel*sin(2*w)*exp(-t*6); pan = 1 + (ch>0.5 ? 1 : -1)*trem[0..0.6=0.25]*sin(tau*ph(rate[1..8=4.2])); out = adaa_tanh((body + tine)*1.5)*env*pan*0.75
+---
+cat=08 CLUB
+name=WURLITZER 200A REED
+kind=synth
+os=2
+aux1=0.01
+aux2=0.58
+out=+1.5
+notes=1968 Wurlitzer Electric Piano // Asymmetric reed bark + classic 5.5Hz tremolo
+formula=s = sin(w) + 0.35*sin(2*w)*exp(-t*5) + 0.22*sin(3*w)*exp(-t*18)*vel; drv = adaa_tanh(s*bark[1..8=3.4]*vel + 0.18*s*s)/tanh(max(bark, 1)); tr = 1 - trem[0..0.7=0.32]*0.5*(1 + sin(tau*ph(5.6))); out = lp(drv, tone[800..9000=3800], 0.9)*env*tr
+---
+cat=08 CLUB
+name=CLAVINET D6 FUNK PLUCK
+kind=synth
+os=2
+aux1=0.01
+aux2=0.34
+out=-1.0
+notes=1971 Hohner Clavinet D6 // Narrow pulse pickup-comb snap + funky wah resonance
+formula=p = pulse(phase, pw[0.06..0.35=0.14]) - 0.65*pulse(phase + pickup[0.08..0.42=0.22], pw); snap = p*exp(-t*12) + p*0.35; fc = clamp(wah[400..6500=1800]*(0.4 + 2.5*env*vel), 200, 14000); out = bp(adaa_tanh(snap*drive[1..6=2.4]), fc, res[0.8..6=2.2])*env
+---
+cat=08 CLUB
+name=NEUROFUNK REESE BASS
+kind=synth
+os=2
+aux1=0.02
+aux2=0.55
+out=+2.5
+notes=1998 DnB / Berlin Reese // Phase-continuous detuned saw swarm + moving notch crunch
+formula=d = detune[0.2..14=3.2]; s = saw(ph(freq - d*(1 + ch*0.18))) + saw(ph(freq + d*(1 + ch*0.14))) + 0.65*sine(phase*0.5); nf = 220 + 1800*(0.5 + 0.5*sin(tau*ph(move[0.1..4=0.65]) + ch*0.8)); m = notch(adaa_tanh(s*drive[1..10=4.2]), nf, 2.6); out = ladder(m, cutoff[180..9500=2400]*(0.35 + 1.4*env), res[0.2..3.2=1.4])*env
+---
+cat=08 CLUB
+name=UK GARAGE / DONK FM BASS
+kind=synth
+os=2
+aux1=0.01
+aux2=0.30
+out=0.0
+notes=1999 UKG / 2-Step Hollow Bass // Sharp decaying square-ratio FM pluck + sub anchor
+formula=m_env = exp(-t*snap[8..65=26]); m = sin(w*ratio[1..6=2.0])*index[0..9=4.8]*m_env; c = sin(w + m) + sub[0..1=0.45]*sin(w*0.5); out = lp(adaa_tanh(c*drive[1..6=2.4]), tone[500..12000=4500], 0.85)*env
+---
+cat=08 CLUB
+name=BERLIN DUB TECHNO CHORD
+kind=synth
+os=2
+aux1=0.01
+aux2=0.44
+out=+7.0
+notes=1993 Basic Channel / Mauritio // Minor-7th stab + self-contained BPM dub echo inside synth
+formula=c = saw(phase) + saw(ph(freq*1.1892)) + saw(ph(freq*1.4983)) + saw(ph(freq*1.7818)); f = clamp(cutoff[180..6000=950]*(0.25 + 4.2*exp(-t*9)), 120, 12000); stab = ladder(c*0.42, f, res[0.4..3.5=2.1])*env; d_ms = clamp((60000/max(bpm, 60))*(ch>0.5 ? 0.50 : 0.75), 40, 320); echo = comb(stab, d_ms, fb[0..0.84=0.62], damp[700..6500=2200]); out = stab*0.75 + echo*dub[0..1=0.65]
+---
+cat=08 CLUB
+name=SHIMMER PAD OCTAVE CLOUD
+kind=synth
+os=2
+aux1=0.42
+aux2=0.82
+out=+0.5
+notes=Ambient Shimmer Cloud // Lush detuned pad + octave overtone diffused via allpass combs
+formula=d = detune[0.2..6=1.6]; s = saw(ph(freq - d)) + saw(ph(freq + d)) + oct[0..1=0.55]*sine(ph(freq*2 + ch*0.7)); flt = lp(s*0.45, tone[400..9000=2600]*(0.4 + 0.9*env), 0.85)*env; c1 = apf(comb(flt, 31 + ch*7, 0.72, 3600), 17 + ch*5, 0.62); out = lerp(flt, c1, cloud[0..1=0.58])
+---
+cat=08 CLUB
+name=303 SUB-OCTAVE ACID LEAD
+kind=synth
+os=2
+aux1=0.01
+aux2=0.35
+out=+9.0
+notes=24dB Ladder Acid Monster // Saw/Square + sub-octave slamming into native 4-pole ladder
+formula=osc = lerp(saw(phase), sqr(phase), sqr_mix[0..1=0.4]) + sub[0..1=0.55]*sqr(phase*0.5); fc = clamp(cutoff[90..7500=650]*(0.25 + env_mod[0..8=4.8]*exp(-t*12)), 60, 14000); out = ladder(adaa_tanh(osc*drive[1..10=3.6]), fc, res[0.3..3.85=3.1])*env
+---
+cat=08 CLUB
+name=CHIPTUNE NES PULSE + ARP
+kind=synth
+os=2
+aux1=0.01
+aux2=0.40
+out=-0.5
+notes=1985 Ricoh 2A03 NES // Host-BPM stepped 16th-note chord arpeggio & variable duty pulse
+formula=st = floor(mod(beat*rate[2..16=8], 3)); mul = st<0.5 ? 1.0 : (st<1.5 ? semi1[1.1..1.6=1.1892] : semi2[1.2..2.0=1.4983]); p = pulse(ph(freq*mul), duty[0.125..0.5=0.25]); q = pow(2, bits[3..10=6]); out = lp(round(p*q)/q, 11000, 0.7)*env*0.75
+---
+cat=08 CLUB
+name=PPG WAVE MORPH TABLE
+kind=synth
+os=2
+aux1=0.04
+aux2=0.62
+out=+4.5
+notes=1981 Wolfgang Palm PPG Wave // Stepped harmonic wavetable morph + 12-bit DAC warmth
+formula=pos = clamp(table[0..1=0.35] + sweep[-0.8..0.8=0.45]*env, 0, 1); idx = floor(pos*7)/7; w0 = sine(phase); w1 = sin(w) + 0.5*sin(3*w) + 0.25*sin(5*w); w2 = saw(phase) - 0.5*sin(4*w); w3 = adaa_fold(sine(phase)*4.2); raw = idx<0.33 ? lerp(w0, w1, idx*3) : (idx<0.66 ? lerp(w1, w2, (idx-0.33)*3) : lerp(w2, w3, (idx-0.66)*3)); q = 256; out = ladder(round(raw*q)/q, cutoff[300..14000=5200], res[0.2..2.8=1.1])*env
+---
+cat=08 CLUB
+name=THEREMIN EXPRESSIVE SINE
+kind=synth
+os=2
+aux1=0.18
+aux2=0.65
+out=+1.5
+notes=1920 Leon Theremin // Hand-vibrato continuous phasor into warm vacuum-tube triode
+formula=vib = sin(tau*ph(vib_hz[3..8=5.8]))*vib_amt[0..0.04=0.014]*clamp(t*2.5, 0, 1); p = ph(freq*(1 + vib)); raw = sin(tau*p) + 0.14*sin(2*tau*p); out = lp(adaa_tanh(raw*warmth[1..5=2.2] + 0.12*raw*raw), tone[800..8000=3400], 0.72)*env
+---
+cat=08 CLUB
+name=TANPURA JUST DRONE
+kind=synth
+os=2
+aux1=0.45
+aux2=0.88
+out=+1.5
+notes=Classical Indian Drone // Just-intonation 1:1, 3:2 & 2:1 buzzing bridge harmonics
+formula=j1 = adaa_fold(sine(ph(freq*0.5))*buzz[1..5=2.2]); j2 = adaa_fold(sine(ph(freq*1.001 + ch*0.18))*buzz*0.85); j3 = sine(ph(freq*1.5 - ch*0.14)); j4 = sine(ph(freq*2.002))*0.5; sw = 0.5 + 0.5*sin(tau*ph(shimmer[0.05..1.5=0.22]) + ch*1.57); out = lp(0.32*(j1 + j2 + j3*0.7 + j4), clamp(tone[600..9000=2800]*(0.5 + 0.8*sw), 300, 11000), 1.2)*env

@@ -1,0 +1,122 @@
+# X01 Aethel FORMEL — Archival Volume 07: Spatial, Modern, Tempo-Synced & Mastering FX
+# 12 Canonical Modern Studio Processors (Haas, Binaural, BPM Dub/Sidechain, Cassette, Vinyl, OTT)
+
+cat=07 SPATIAL
+name=HAAS MICRO-STEREO WIDENER
+kind=fx
+os=2
+aux1=0
+aux2=1.0
+out=0.0
+notes=1951 Helmut Haas // Sub-safe L/R precedence widener with clean mono low-end
+formula=lo = lp(mid, mono_hz[60..300=140], 0.707); hi = x - lp(x, mono_hz, 0.707); d = ch>0.5 ? delay(hi, haas_ms[1..22=9.5]) : hi; w = lerp(hi, d, width[0..1=0.65]); out = lo + shelf_hi(w, 6000, air_db[-6..6=1.5])
+---
+cat=07 SPATIAL
+name=MID-SIDE STEREO IMAGER
+kind=fx
+os=2
+aux1=0
+aux2=1.0
+out=0.0
+notes=Blumlein M/S Matrix // Independent sub-mono crossover, stereo width & side air
+formula=sub = lp(mid, mono_hz[40..280=120], 0.707); m_hi = mid - sub; s_hi = hp(side, mono_hz, 0.707)*width[0..2.4=1.35]; s_air = shelf_hi(s_hi, 5500, side_air[-6..8=2.0]); out_l = sub + m_hi + s_air; out_r = sub + m_hi - s_air
+---
+cat=07 SPATIAL
+name=BINAURAL ORBIT PANNER
+kind=fx
+os=2
+aux1=0
+aux2=1.0
+out=0.0
+notes=ITD + ILD Head-Shadow Model // Smooth continuous phase-orbiting 3D panner
+formula=ang = tau*ph(rate[0.04..4=0.28]); az = sin(ang)*depth[0..1=0.85]; itd_l = 0.35 + max(0, az)*0.65; itd_r = 0.35 + max(0, -az)*0.65; shadow_l = 16000 - max(0, az)*11500; shadow_r = 16000 - max(0, -az)*11500; gl = 1 - max(0, az)*0.45; gr = 1 - max(0, -az)*0.45; out_l = lp(delay(l, itd_l), shadow_l, 0.7)*gl; out_r = lp(delay(r, itd_r), shadow_r, 0.7)*gr
+---
+cat=07 SPATIAL
+name=BPM SIDECHAIN PUMP DUCKER
+kind=fx
+os=2
+aux1=0
+aux2=1.0
+out=0.0
+notes=Berlin Club 4/4 Pump // Host BPM/BEAT synced volume + lowpass ducking curve
+formula=cy = frac(beat*mult[0.5..4=1.0] + shift[0..1=0]); duck = pow(clamp(cy/max(rel[0.15..0.95=0.58], 0.05), 0, 1), curve[0.5..4=1.8]); g = 1 - depth[0..1=0.82]*(1 - duck); fc = lerp(tone[250..16000=1800], 18000, g); out = lp(x, fc, 0.707)*g
+---
+cat=07 SPATIAL
+name=BPM DOTTED-8TH DUB DELAY
+kind=fx
+os=2
+aux1=0
+aux2=0.45
+out=0.0
+notes=Host-Tempo Synced Dub Echo // Dotted-8th L & Quarter R analog tape feedback
+formula=q_ms = 60000/max(bpm, 40); t_l = clamp(q_ms*div_l[0.25..1.5=0.75], 20, 1200); t_r = clamp(q_ms*div_r[0.25..1.5=0.50], 20, 1200); el = comb(adaa_tanh(drive[0.5..4=1.6]*hp(l, 140, 0.7)), t_l, fb[0..0.88=0.56], damp[800..12000=3400]); er = comb(adaa_tanh(drive*hp(r, 140, 0.7)), t_r, fb, damp); out_l = l + el*0.8; out_r = r + er*0.8
+---
+cat=07 SPATIAL
+name=BARBERPOLE SHEPARD PHASER
+kind=fx
+os=2
+aux1=0
+aux2=0.85
+out=0.0
+notes=1964 Roger Shepard Illusion // Endless rising/falling 4-stage allpass cascade
+formula=p1 = ph(rate[-2..2=0.22]); p2 = frac(p1 + 0.5); f1 = 120*pow(2, p1*5.5); f2 = 120*pow(2, p2*5.5); w1 = sin(pi*p1)*sin(pi*p1); w2 = sin(pi*p2)*sin(pi*p2); a1 = ap(ap(ap(ap(x, f1), f1*1.4), f1*1.9), f1*2.5); a2 = ap(ap(ap(ap(x, f2), f2*1.4), f2*1.9), f2*2.5); out = x*0.55 + (a1*w1 + a2*w2)*depth[0..1=0.85]*0.65
+---
+cat=07 SPATIAL
+name=CASSETTE WOW FLUTTER HISS
+kind=fx
+os=2
+aux1=0
+aux2=1.0
+out=0.0
+notes=1982 Chrome Type-II Deck // Dual-LFO capstan wow/flutter, bias sat & oxide hiss
+formula=wow = sin(tau*ph(0.65 + ch*0.07))*wow_amt[0..4=1.4]; flt = sin(tau*ph(6.3 + ch*0.4))*flt_amt[0..0.8=0.22]; d = delay(x, clamp(6.0 + wow + flt, 0.5, 25)); sat = adaa_tanh(d*drive[0.5..6=2.1] + 0.08*d*d)/tanh(max(drive, 0.5)); hiss = hp(lp(noise(), 9500, 0.7), 1800, 0.7)*hiss_lvl[0..0.04=0.008]*envf(x, 20, 450); out = lp(hp(sat, 42, 0.7), tone[2500..16000=8500], 0.75) + hiss
+---
+cat=07 SPATIAL
+name=VINYL WARMTH + DUST CRACKLE
+kind=fx
+os=2
+aux1=0
+aux2=1.0
+out=0.0
+notes=RIAA Phono Stage // Warm mid-bass glue, ultrasonic rolloff & sparse dust ticks
+formula=w = shelf_lo(adaa_atan(x*warmth[0.5..4=1.5])/atan(max(warmth, 0.5)), 160, 2.2); w2 = lp(hp(w, 32, 0.7), tone[3500..16000=10500], 0.72); r = noise(); tick = abs(r) > (0.9985 - dust[0..0.006=0.0018]) ? hp(r*0.25, 2600, 1.2) : 0; rumble = lp(noise(), 55, 0.7)*rumble_lvl[0..0.04=0.008]; out = w2 + tick + rumble
+---
+cat=07 SPATIAL
+name=MU-TRON III AUTO-WAH
+kind=fx
+os=2
+aux1=0
+aux2=0.92
+out=1.0
+notes=1972 Musitronics Envelope Filter // Funk optical follower driving 24dB ladder
+formula=e = envf(x, 4.5, rel[25..400=125]); fc = clamp(base[100..2200=280]*pow(2, e*range[1..6.5=4.4]), 80, 15000); drv = adaa_tanh(x*drive[0.5..6=2.2]); out = lerp(ladder(drv, fc, res[0.4..3.6=2.4]), bp(drv, fc, 1.5 + res*1.8), mode_bp[0..1=0.35])
+---
+cat=07 SPATIAL
+name=3-BAND OTT PUNCH COMP
+kind=fx
+os=2
+aux1=0
+aux2=0.65
+out=0.0
+notes=Modern 3-Band Up/Down Multiband // Hyper-dense club & neurofunk punch shaper
+formula=lo = lp(x, 180, 0.707); hi = hp(x, 2600, 0.707); md = x - lo - hi; el = max(0.012, envf(lo, 4, 85)); em = max(0.012, envf(md, 3, 65)); eh = max(0.012, envf(hi, 2, 50)); tgt = target[0.08..0.45=0.22]; amt = depth[0..1=0.68]; gl = clamp(pow(tgt/el, amt*0.75), 0.35, 3.2); gm = clamp(pow(tgt/em, amt*0.75), 0.35, 3.2); gh = clamp(pow(tgt/eh, amt*0.75), 0.35, 3.2); out = adaa_tanh((lo*gl*lo_g[0.4..1.8=1.0] + md*gm + hi*gh*hi_g[0.4..1.8=1.05])*0.85)
+---
+cat=07 SPATIAL
+name=MASTERING BRICKWALL + AIR
+kind=fx
+os=4
+aux1=0
+aux2=1.0
+out=0.0
+notes=Clean Mastering Finisher // 30Hz sub cleanup, high air shelf & 4x ADAA limiter
+formula=c = hp(x, hpf[18..60=28], 0.707); eq = shelf_hi(shelf_lo(c, 85, sub_db[-4..4=0.8]), 10500, air_db[-4..6=1.4]); drv = eq*push[0.5..4=1.35]; e = envf(drv, 0.6, rel[30..300=90]); lim = 1/max(1.0, e/ceil[0.4..0.98=0.88]); out = adaa_clip(drv*lim/ceil)*ceil
+---
+cat=07 SPATIAL
+name=TAPE STOP / GLITCH STUTTER
+kind=fx
+os=2
+aux1=0
+aux2=1.0
+out=0.0
+notes=Real-Time Varispeed Deck // Continuous pitch-drop brake & rhythmic beat stutter
+formula=brk = slew(stop[0..1=0], speed[0.5..8=2.2]); drop_ms = clamp(brk*brk*420 + 0.5, 0.5, 500); stut = frac(beat*rate[1..8=4]) < 0.5 ? 1 : (1 - stutter[0..1=0]); d = delay(x, drop_ms); out = lp(d, clamp(18000*(1 - brk*0.85), 400, 18000), 0.7)*stut*(1 - brk*0.6)

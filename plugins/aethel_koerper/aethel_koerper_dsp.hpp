@@ -48,16 +48,16 @@ struct ParamRange {
 static constexpr ParamRange kParamRanges[kParamCount] = {
     {0.0, 1.0, 0.52}, // P1  SWARM DETUNE
     {0.0, 1.0, 0.58}, // P2  CORPUS RING (Q)
-    {0.0, 1.0, 0.54}, // P3  VACTROL ENV
+    {0.0, 1.0, 0.46}, // P3  VACTROL ENV
     {0.0, 1.0, 0.34}, // P4  OSC MORPH
     {0.0, 1.0, 0.42}, // P5  BODY MATERIAL (Concrete/Steel)
     {0.0, 1.0, 0.32}, // P6  LORENZ CHAOS
-    {0.0, 1.0, 0.36}, // P7  SYNC / FOLD
-    {0.0, 1.0, 0.56}, // P8  ODE 24DB CUTOFF
+    {0.0, 1.0, 0.18}, // P7  SYNC / FOLD
+    {0.0, 1.0, 0.54}, // P8  ODE 24DB CUTOFF
     {0.0, 1.0, 0.44}, // P9  CHAOS RATE
     {0.0, 1.0, 0.58}, // P10 CORPUS MIX
-    {0.0, 1.0, 0.48}, // P11 ODE DRIVE / RES
-    {0.0, 1.0, 0.46}, // P12 WAREHOUSE STAGE
+    {0.0, 1.0, 0.34}, // P11 ODE DRIVE / RES
+    {0.0, 1.0, 0.42}, // P12 WAREHOUSE STAGE
     {0.0, 3.0, 0.0}   // TOPOLOGY (01 CORPUS EXCITE)
 };
 
@@ -501,11 +501,12 @@ public:
                              + 0.28f * ((m_sub_phi < 0.5f) ? (4.0f * m_sub_phi - 1.0f) : (3.0f - 4.0f * m_sub_phi));
         const float sub_lvl = (topology == 1 || topology == 2) ? (0.58f + 0.20f * (1.0f - p_morph)) : (0.44f + 0.14f * (1.0f - p_morph));
         const float chest_anchor = sub_wave * sub_lvl + fund_sin * 0.36f;
-        ca_l += chest_anchor;
-        ca_r += chest_anchor;
+        // Studio gain-staging: keep Core A nominal peak around 0 dBu (~0.9) so the 24dB Ladder breathes cleanly!
+        ca_l = (ca_l + chest_anchor) * 0.58f;
+        ca_r = (ca_r + chest_anchor) * 0.58f;
 
         const float ca_mono = 0.5f * (ca_l + ca_r);
-        m_last_core_a = std::min(1.0f, std::abs(ca_mono) * vactrol);
+        m_last_core_a = std::min(1.0f, std::abs(ca_mono) * 1.45f * vactrol);
 
         // ------------------------------------------------------------------
         // 4. Per-Voice 4-Pole (24 dB/oct) Saturating Liquid-ODE Transistor Ladder!
@@ -526,35 +527,37 @@ public:
         const float G4  = G2 * G2;
 
         // Resonance k_res: 0 .. 3.88 with FULL DC/sub-bass passband preservation!
+        // Calibrated analog drive curve: crystal-clean below 40%, warm kiss around 35-55%, screaming overdrive > 65%!
         const float k_res = p_drive * p_drive * (topology == 2 ? 3.90f : 3.80f);
-        const float drv   = 1.15f + p_drive * 2.6f;
+        const float drv   = 0.65f + 0.80f * p_drive + 2.15f * p_drive * p_drive;
         const float bass_comp = 1.0f + 0.90f * k_res; // 100% preserves 40-120 Hz club sub at high Resonance!
 
         auto process_ladder_4p = [&](float x, float s[4]) noexcept -> float {
             const float xin = std::tanh(x * drv) * (bass_comp / std::tanh(drv));
             const float S = G3 * s[0] + G2 * s[1] + G * s[2] + s[3];
             const float u = (xin - k_res * S) / (1.0f + k_res * G4);
-            // 1.75x analog headroom inside ladder poles lets high k_res SING & SQUELCH before soft-limiting!
-            float y = 1.70f * std::tanh(u * 0.78f);
+            // Generous 1.85x internal analog headroom inside ladder poles so low/mid drive stays open & airy!
+            float y = 1.85f * std::tanh(u * (1.0f / 1.85f));
             for (int st = 0; st < 4; ++st) {
                 const float v = (y - s[st]) * G;
                 y = v + s[st];
-                s[st] = 1.80f * std::tanh((y + v) * (1.0f / 1.80f));
+                s[st] = 1.85f * std::tanh((y + v) * (1.0f / 1.85f));
             }
             const float pd_hi = std::max(0.0f, (p_drive - 0.50f) / 0.50f);
-            return std::tanh(y * (0.90f + 1.65f * pd_hi * pd_hi));
+            const float out_drv = 0.72f + 1.55f * pd_hi * pd_hi;
+            return std::tanh(y * out_drv) / std::tanh(0.72f) * 0.72f;
         };
 
         float sw_pre_l = ca_l * vactrol;
         float sw_pre_r = ca_r * vactrol;
         if (topology == 2) {
-            const float hot = 1.15f + p_cmix * 1.5f;
+            const float hot = 1.05f + p_cmix * 1.15f;
             sw_pre_l = std::tanh(ca_l * hot) * vactrol;
             sw_pre_r = std::tanh(ca_r * hot) * vactrol;
         }
 
         // Sub-floor chest reinforcement so high-resonance sweeps still rattle the floor!
-        const float sub_floor = sub_wave * vactrol * (0.14f + 0.14f * p_drive);
+        const float sub_floor = sub_wave * vactrol * (0.09f + 0.10f * p_drive);
         const float lad_l = process_ladder_4p(sw_pre_l, m_lad_l) + sub_floor;
         const float lad_r = process_ladder_4p(sw_pre_r, m_lad_r) + sub_floor;
 
@@ -608,8 +611,8 @@ public:
         // Wood uses warm fundamental-rich Swarm; Concrete/Steel/Choir progressively engage full flat-spectrum Dirac exciter!
         const float flat_w = 0.22f + 0.78f * std::min(1.0f, mat3 * 0.55f);
         const float exc_in = m_panic ? 0.0f : (
-            (ca_diff * flat_w + (ca_mono * (1.0f - 0.55f * flat_w) + lad_mono * 0.35f)) * vactrol * 0.88f
-            + strike_burst
+            (ca_diff * flat_w + (ca_mono * (1.0f - 0.55f * flat_w) + lad_mono * 0.35f)) * vactrol * 1.15f
+            + strike_burst * 0.78f
             + air_tex
         );
 
@@ -657,9 +660,9 @@ public:
         m_body_lp_l += c_blp * (cb_l - m_body_lp_l);
         m_body_lp_r += c_blp * (cb_r - m_body_lp_r);
 
-        // Warm console saturation on pure Physical KÖRPER output
-        cb_l = std::tanh(m_body_lp_l * 1.55f);
-        cb_r = std::tanh(m_body_lp_r * 1.55f);
+        // Open console headroom on pure Physical KÖRPER output (clean dynamics, soft rounding only on hot strikes)
+        cb_l = 1.12f * std::tanh(m_body_lp_l * 0.78f);
+        cb_r = 1.12f * std::tanh(m_body_lp_r * 0.78f);
         m_last_body = std::min(1.0f, 0.5f * (std::abs(cb_l) + std::abs(cb_r)));
 
         // ------------------------------------------------------------------
@@ -804,16 +807,17 @@ public:
         const float mix_l = in_l * (1.0f - chorus_w * 0.35f) + ch_l * chorus_w + m_lp_l * space_w;
         const float mix_r = in_r * (1.0f - chorus_w * 0.35f) + ch_r * chorus_w + m_lp_r * space_w;
 
-        // Warm Berlin Analog Low-End Chest Shelf (+3.2 dB below 150 Hz) + ZERFALL Transformer Drive!
+        // Warm Berlin Analog Low-End Chest Shelf (+2.0 dB below 150 Hz) + Clean Console Headroom!
         const float c_chest = 1.0f - std::exp(-kTwoPi * 155.0f / static_cast<float>(m_sr));
         m_chest_l += c_chest * (mix_l - m_chest_l);
         m_chest_r += c_chest * (mix_r - m_chest_r);
-        const float fat_l = mix_l + 0.45f * m_chest_l;
-        const float fat_r = mix_r + 0.45f * m_chest_r;
+        const float fat_l = mix_l + 0.26f * m_chest_l;
+        const float fat_r = mix_r + 0.26f * m_chest_r;
 
-        const float sat = 1.35f + amt * 1.15f;
-        out_l = std::tanh(fat_l * sat) / std::tanh(sat) * 1.12f;
-        out_r = std::tanh(fat_r * sat) / std::tanh(sat) * 1.12f;
+        // Open headroom console stage: preserves transients on single notes & chords instead of brickwalling!
+        const float sat = 0.72f + amt * 0.45f;
+        out_l = (std::tanh(fat_l * sat) / sat) * 0.84f;
+        out_r = (std::tanh(fat_r * sat) / sat) * 0.84f;
     }
 
 private:
@@ -969,13 +973,20 @@ public:
         float st_l = sum_l, st_r = sum_r;
         m_stage.process_sample(sum_l, sum_r, p[pid_BERLIN_STAGE], st_l, st_r);
 
-        // Master 15 Hz DC blocker + headroom limiter
+        // Master 15 Hz DC blocker + transparent C1 headroom ceiling (zero hard-clipping on 8-voice chords!)
         const float dc_a = 0.998f;
         const float bl = st_l - m_dc_xl + dc_a * m_dc_yl; m_dc_xl = st_l; m_dc_yl = bl;
         const float br = st_r - m_dc_xr + dc_a * m_dc_yr; m_dc_xr = st_r; m_dc_yr = br;
 
-        out_l = std::isfinite(bl) ? std::clamp(bl, -0.98f, 0.98f) : 0.0f;
-        out_r = std::isfinite(br) ? std::clamp(br, -0.98f, 0.98f) : 0.0f;
+        auto soft_ceil = [](float x) noexcept -> float {
+            if (!std::isfinite(x)) return 0.0f;
+            const float ax = std::fabs(x);
+            if (ax <= 0.84f) return x;
+            const float s = (x >= 0.0f) ? 1.0f : -1.0f;
+            return s * (0.84f + 0.12f * std::tanh((ax - 0.84f) / 0.12f));
+        };
+        out_l = soft_ceil(bl);
+        out_r = soft_ceil(br);
 
         // 4. Phase-locked 4x-decimated oscilloscope capture (512 samples = 10.6 ms)
         const float mono = 0.5f * (out_l + out_r);

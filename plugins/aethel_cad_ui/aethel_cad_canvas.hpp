@@ -152,18 +152,16 @@ public:
         }
     }
 
-    // Fast integer 2x2 subpixel box-filter downsample (for 2x SSAA onto 1x X11 / Win32 displays)
-    void downsample_to(std::vector<uint32_t> &dst, int dst_w, int dst_h) const {
-        if (dst_w <= 0 || dst_h <= 0 || m_w <= 0 || m_h <= 0) return;
-        dst.resize(static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h));
+    // Fast integer 2x2 subpixel box-filter downsample straight into raw 32-bit BGRA pixels (zero extra copy!)
+    void downsample_to_ptr(uint32_t *out, int dst_w, int dst_h) const noexcept {
+        if (!out || dst_w <= 0 || dst_h <= 0 || m_w <= 0 || m_h <= 0) return;
         if (m_w == dst_w && m_h == dst_h) {
-            std::memcpy(dst.data(), m_pixels.data(), dst.size() * sizeof(uint32_t));
+            std::memcpy(out, m_pixels.data(), static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) * sizeof(uint32_t));
             return;
         }
         // Exact 2x box filter fast path
         if (m_w == dst_w * 2 && m_h == dst_h * 2) {
             const uint32_t *src = m_pixels.data();
-            uint32_t *out = dst.data();
             for (int y = 0; y < dst_h; ++y) {
                 const uint32_t *r0 = src + static_cast<size_t>(y * 2) * static_cast<size_t>(m_w);
                 const uint32_t *r1 = r0 + m_w;
@@ -208,9 +206,17 @@ public:
                     const float bot = v01 + (v11 - v01) * wx;
                     return static_cast<uint32_t>(std::clamp(std::lround(top + (bot - top) * wy), 0l, 255l)) << shift;
                 };
-                dst[static_cast<size_t>(y) * dst_w + x] = 0xFF000000u | mix_ch(16) | mix_ch(8) | mix_ch(0);
+                out[static_cast<size_t>(y) * static_cast<size_t>(dst_w) + static_cast<size_t>(x)] =
+                    0xFF000000u | mix_ch(16) | mix_ch(8) | mix_ch(0);
             }
         }
+    }
+
+    // Fast integer 2x2 subpixel box-filter downsample (for 2x SSAA onto 1x X11 / Win32 displays)
+    void downsample_to(std::vector<uint32_t> &dst, int dst_w, int dst_h) const {
+        if (dst_w <= 0 || dst_h <= 0 || m_w <= 0 || m_h <= 0) return;
+        dst.resize(static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h));
+        downsample_to_ptr(dst.data(), dst_w, dst_h);
     }
 
     [[nodiscard]] int width() const noexcept { return m_w; }
@@ -379,6 +385,133 @@ public:
         }
     }
 
+    // Smooth anti-aliased filled disc (Braun rotary knob cap, status dots, nodes)
+    void fill_circle_aa(float lcx, float lcy, float lr, Color c) noexcept {
+        if (lr <= 0.1f) return;
+        const float cx = lcx * m_scale;
+        const float cy = lcy * m_scale;
+        const float r  = lr  * m_scale;
+        const int min_x = std::max(0, static_cast<int>(std::floor(cx - r - 1.5f)));
+        const int max_x = std::min(m_w - 1, static_cast<int>(std::ceil(cx + r + 1.5f)));
+        const int min_y = std::max(0, static_cast<int>(std::floor(cy - r - 1.5f)));
+        const int max_y = std::min(m_h - 1, static_cast<int>(std::ceil(cy + r + 1.5f)));
+        for (int py = min_y; py <= max_y; ++py) {
+            const float dy = (py + 0.5f) - cy;
+            for (int px = min_x; px <= max_x; ++px) {
+                const float dx = (px + 0.5f) - cx;
+                const float d  = std::sqrt(dx * dx + dy * dy);
+                const float cov = std::clamp(r + 0.5f - d, 0.0f, 1.0f);
+                if (cov > 0.0f) blend_pixel(px, py, c, cov);
+            }
+        }
+    }
+
+    // Smooth anti-aliased ring outline (encoder bevel / reticle ring)
+    void draw_circle_aa(float lcx, float lcy, float lr, float lhalf_width, Color c) noexcept {
+        if (lr <= 0.1f) return;
+        const float cx = lcx * m_scale;
+        const float cy = lcy * m_scale;
+        const float r  = lr  * m_scale;
+        const float hw = lhalf_width * m_scale;
+        const float pad = hw + 1.5f;
+        const int min_x = std::max(0, static_cast<int>(std::floor(cx - r - pad)));
+        const int max_x = std::min(m_w - 1, static_cast<int>(std::ceil(cx + r + pad)));
+        const int min_y = std::max(0, static_cast<int>(std::floor(cy - r - pad)));
+        const int max_y = std::min(m_h - 1, static_cast<int>(std::ceil(cy + r + pad)));
+        for (int py = min_y; py <= max_y; ++py) {
+            const float dy = (py + 0.5f) - cy;
+            for (int px = min_x; px <= max_x; ++px) {
+                const float dx = (px + 0.5f) - cx;
+                const float d  = std::abs(std::sqrt(dx * dx + dy * dy) - r);
+                const float cov = std::clamp(hw + 0.5f - d, 0.0f, 1.0f);
+                if (cov > 0.0f) blend_pixel(px, py, c, cov);
+            }
+        }
+    }
+
+    // Exact analytical SDF circular arc (screen-space radians, clockwise from +X, zero polygon faceting!)
+    void draw_arc_aa(float lcx, float lcy, float lr, float a0_rad, float a1_rad,
+                     float lhalf_width, Color c) noexcept {
+        if (lr <= 0.1f) return;
+        float a0 = a0_rad;
+        float a1 = a1_rad;
+        if (a1 < a0) std::swap(a0, a1);
+        const float sweep = a1 - a0;
+        if (sweep <= 1e-4f) return;
+        constexpr float kTwoPi = 6.28318530718f;
+        if (sweep >= kTwoPi - 1e-3f) {
+            draw_circle_aa(lcx, lcy, lr, lhalf_width, c);
+            return;
+        }
+        const float cx = lcx * m_scale;
+        const float cy = lcy * m_scale;
+        const float r  = lr  * m_scale;
+        const float hw = lhalf_width * m_scale;
+        const float p0x = cx + std::cos(a0) * r;
+        const float p0y = cy + std::sin(a0) * r;
+        const float p1x = cx + std::cos(a1) * r;
+        const float p1y = cy + std::sin(a1) * r;
+
+        const float pad = hw + 1.5f;
+        const int min_x = std::max(0, static_cast<int>(std::floor(cx - r - pad)));
+        const int max_x = std::min(m_w - 1, static_cast<int>(std::ceil(cx + r + pad)));
+        const int min_y = std::max(0, static_cast<int>(std::floor(cy - r - pad)));
+        const int max_y = std::min(m_h - 1, static_cast<int>(std::ceil(cy + r + pad)));
+        const float max_d = hw + 1.2f;
+
+        for (int py = min_y; py <= max_y; ++py) {
+            const float fpy = py + 0.5f;
+            const float dy = fpy - cy;
+            for (int px = min_x; px <= max_x; ++px) {
+                const float fpx = px + 0.5f;
+                const float dx = fpx - cx;
+                const float dist = std::sqrt(dx * dx + dy * dy);
+                const float dr = std::abs(dist - r);
+                if (dr > max_d && std::abs(dist - r) > max_d + 2.0f) continue;
+
+                float rel = std::fmod(std::atan2(dy, dx) - a0, kTwoPi);
+                if (rel < 0.0f) rel += kTwoPi;
+                float d = dr;
+                if (rel > sweep) {
+                    const float d0 = std::hypot(fpx - p0x, fpy - p0y);
+                    const float d1 = std::hypot(fpx - p1x, fpy - p1y);
+                    d = std::min(d0, d1);
+                }
+                const float cov = std::clamp(hw + 0.5f - d, 0.0f, 1.0f);
+                if (cov > 0.0f) blend_pixel(px, py, c, cov);
+            }
+        }
+    }
+
+    // Architectural signal-flow bus arrow (line + crisp 28-deg chevron head)
+    void draw_arrow_aa(float lx0, float ly0, float lx1, float ly1,
+                       float lhalf_width, float head_len, Color c) noexcept {
+        draw_line_aa(lx0, ly0, lx1, ly1, lhalf_width, c);
+        const float dx = lx1 - lx0;
+        const float dy = ly1 - ly0;
+        const float len = std::hypot(dx, dy);
+        if (len < 1.0f || head_len <= 0.5f) return;
+        const float ang = std::atan2(dy, dx);
+        constexpr float kSpread = 2.62f; // ~150 deg back-swept technical arrowhead
+        draw_line_aa(lx1, ly1, lx1 + std::cos(ang + kSpread) * head_len,
+                     ly1 + std::sin(ang + kSpread) * head_len, lhalf_width, c);
+        draw_line_aa(lx1, ly1, lx1 + std::cos(ang - kSpread) * head_len,
+                     ly1 + std::sin(ang - kSpread) * head_len, lhalf_width, c);
+    }
+
+    // Subtle CAD blueprint diagonal hatch for blank / unpopulated module bays
+    void draw_hatch_rect(Rect r, float spacing, Color c) noexcept {
+        const float step = std::max(4.0f, spacing);
+        const float span = r.w + r.h;
+        for (float d = step * 0.5f; d < span; d += step) {
+            const float x0 = r.x + std::max(0.0f, d - r.h);
+            const float y0 = r.y + std::min(r.h, d);
+            const float x1 = r.x + std::min(r.w, d);
+            const float y1 = r.y + std::max(0.0f, d - r.w);
+            draw_line_aa(x0, y0, x1, y1, 0.35f, c);
+        }
+    }
+
     void fill_circle(float lcx, float lcy, float lradius, Color c) noexcept {
         const float cx = lcx * m_scale, cy = lcy * m_scale, radius = lradius * m_scale;
         const int min_x = std::max(0, static_cast<int>(std::floor(cx - radius - 1.0f)));
@@ -442,23 +575,30 @@ public:
     }
 
     // ========================================================================
-    // Condensed DIN 1451 Technical Engraving Vector Font
-    // Razor-thin strokes, tight engineering proportions (aspect 0.48),
-    // proportional kerning on narrow punctuation (., :, /, (, ), I, 1, space).
+    // Refined DIN 1451 Technical Engraving Vector Font (Proportional + Mono)
+    // Crisp Rotring pen proportions with generous inter-letter breathing air,
+    // tabular equal-width digits (0-9 never jitter!), and dedicated monospace
+    // mode for formula/code editors.
     // ========================================================================
     enum class Align { Left, Center, Right };
 
     static float char_advance(char raw_ch, float px_height) noexcept {
         char ch = (raw_ch >= 'a' && raw_ch <= 'z') ? static_cast<char>(raw_ch - 'a' + 'A') : raw_ch;
+        if (ch >= '0' && ch <= '9') return px_height * 0.64f; // Tabular fixed-width numerals!
         switch (ch) {
-            case ' ': return px_height * 0.44f;
-            case '.': case ',': case '|': return px_height * 0.30f;
-            case ':': return px_height * 0.38f;
-            case 'I': case '(': case ')': return px_height * 0.36f;
-            case '1': case '/': case '-': case '+': case '_': case '^': return px_height * 0.48f;
-            case 'M': case 'W': return px_height * 0.68f;
-            default: return px_height * 0.58f;
+            case ' ': return px_height * 0.50f;
+            case '.': case ',': case ';': case '!': case '\'': return px_height * 0.38f;
+            case ':': case '|': return px_height * 0.42f;
+            case 'I': return px_height * 0.38f;
+            case '(': case ')': case '[': case ']': return px_height * 0.46f;
+            case '/': case '-': case '+': case '_': case '^': case '~': case '"': case '=': return px_height * 0.56f;
+            case 'M': case 'W': case '&': return px_height * 0.72f;
+            default: return px_height * 0.63f;
         }
+    }
+
+    static float mono_advance(float px_height) noexcept {
+        return px_height * 0.68f;
     }
 
     static float measure_text(const char *txt, float px_height) noexcept {
@@ -475,7 +615,18 @@ public:
             }
             w += char_advance(ch, px_height);
         }
-        return std::max(0.0f, w - px_height * 0.10f);
+        return std::max(0.0f, w - px_height * 0.16f);
+    }
+
+    static float measure_text_mono(const char *txt, float px_height) noexcept {
+        if (!txt || !*txt) return 0.0f;
+        int n = 0;
+        for (const unsigned char *p = reinterpret_cast<const unsigned char *>(txt); *p; ) {
+            unsigned char b = *p++;
+            if (b == 0xC3u && *p) ++p;
+            ++n;
+        }
+        return static_cast<float>(n) * mono_advance(px_height);
     }
 
     void draw_text(float x, float y, const char *txt, float px_height, Color c,
@@ -489,8 +640,8 @@ public:
         cursor_x = std::floor(cursor_x) + 0.5f;
         const float base_y = std::floor(y) + 0.5f;
         const float sy = px_height / 6.0f;
-        // Thin razor-sharp Rotring technical pen width
-        const float hw = std::clamp(px_height * 0.044f * weight, 0.36f, 1.05f);
+        // Clean Rotring technical pen stroke width
+        const float hw = std::clamp(px_height * 0.046f * weight, 0.36f, 1.05f);
 
         for (const unsigned char *p = reinterpret_cast<const unsigned char *>(txt); *p; ) {
             unsigned char b1 = *p++;
@@ -505,10 +656,10 @@ public:
             }
             if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
             const float adv = char_advance(ch, px_height);
-            const float glyph_w = std::max(1.5f, adv - px_height * 0.14f);
+            const float gap = std::min(adv * 0.38f, px_height * 0.21f);
+            const float glyph_w = std::max(1.5f, adv - gap);
             const float sx = glyph_w / 4.0f;
             if (umlaut) {
-                // Authentic DIN 1451 umlaut: crisp twin dots cleanly above cap body!
                 const float dot_sz = std::max(1.2f, hw * 2.15f);
                 const float dy = base_y - std::max(1.5f, 1.35f * sy);
                 fill_rect(cursor_x + 0.85f * sx - dot_sz * 0.5f, dy, dot_sz, dot_sz, c);
@@ -518,6 +669,49 @@ public:
                 draw_glyph(cursor_x, base_y, ch, sx, sy, hw, c);
             }
             cursor_x += adv;
+        }
+    }
+
+    // Dedicated fixed-pitch DIN Mono renderer for math formulas & code terminals!
+    void draw_text_mono(float x, float y, const char *txt, float px_height, Color c,
+                        float weight = 1.0f) noexcept {
+        if (!txt || !*txt || px_height < 4.0f) return;
+        float cursor_x = std::floor(x) + 0.5f;
+        const float base_y = std::floor(y) + 0.5f;
+        const float sy = px_height / 6.0f;
+        const float hw = std::clamp(px_height * 0.048f * weight, 0.38f, 1.10f);
+        const float cell = mono_advance(px_height);
+
+        for (const unsigned char *p = reinterpret_cast<const unsigned char *>(txt); *p; ) {
+            unsigned char b1 = *p++;
+            bool umlaut = false;
+            char ch = static_cast<char>(b1);
+            if (b1 == 0xC3u && *p) {
+                const unsigned char b2 = *p++;
+                if (b2 == 0x84u || b2 == 0xA4u)      { ch = 'A'; umlaut = true; }
+                else if (b2 == 0x96u || b2 == 0xB6u) { ch = 'O'; umlaut = true; }
+                else if (b2 == 0x9Cu || b2 == 0xBCu) { ch = 'U'; umlaut = true; }
+                else ch = ' ';
+            }
+            if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+            // Center narrower punctuation cleanly inside fixed cell so spacing breathes evenly!
+            float g_ratio = 0.64f;
+            if (ch == 'I' || ch == '.' || ch == ',' || ch == ':' || ch == ';' || ch == '!' || ch == '|' || ch == '\'') g_ratio = 0.44f;
+            else if (ch == '(' || ch == ')' || ch == '[' || ch == ']') g_ratio = 0.48f;
+            else if (ch == 'M' || ch == 'W') g_ratio = 0.72f;
+            const float glyph_w = std::max(1.5f, cell * g_ratio);
+            const float ox = cursor_x + 0.5f * (cell - glyph_w);
+            const float sx = glyph_w / 4.0f;
+            if (umlaut) {
+                const float dot_sz = std::max(1.2f, hw * 2.15f);
+                const float dy = base_y - std::max(1.5f, 1.35f * sy);
+                fill_rect(ox + 0.85f * sx - dot_sz * 0.5f, dy, dot_sz, dot_sz, c);
+                fill_rect(ox + 3.15f * sx - dot_sz * 0.5f, dy, dot_sz, dot_sz, c);
+                draw_glyph(ox, base_y + 0.45f * sy, ch, sx, sy * 0.92f, hw, c);
+            } else if (ch != ' ') {
+                draw_glyph(ox, base_y, ch, sx, sy, hw, c);
+            }
+            cursor_x += cell;
         }
     }
 
@@ -595,7 +789,9 @@ private:
             case 'X': DRAW_S({0,0,4,6},{4,0,0,6}); break;
             case 'Y': DRAW_S({0,0,2,3},{4,0,2,3},{2,3,2,6}); break;
             case 'Z': DRAW_S({0,0,4,0},{4,0,0,6},{0,6,4,6}); break;
-            case '0': DRAW_S({1,0,3,0},{3,0,4,1},{4,1,4,5},{4,5,3,6},{3,6,1,6},{1,6,0,5},{0,5,0,1},{0,1,1,0},{1,5,3,1}); break;
+            case '0': DRAW_S({1,0,3,0},{3,0,4,1},{4,1,4,5},{4,5,3,6},{3,6,1,6},{1,6,0,5},{0,5,0,1},{0,1,1,0});
+                      fill_rect(ox + 2.0f * sx - std::max(0.7f, hw * 1.15f), oy + 3.0f * sy - std::max(0.7f, hw * 1.15f),
+                                std::max(1.4f, hw * 2.3f), std::max(1.4f, hw * 2.3f), c); break;
             case '1': DRAW_S({1,1,2,0},{2,0,2,6},{1,6,3,6}); break;
             case '2': DRAW_S({0,1,1,0},{1,0,3,0},{3,0,4,1},{4,1,4,2},{4,2,0,6},{0,6,4,6}); break;
             case '3': DRAW_S({0,1,1,0},{1,0,3,0},{3,0,4,1},{4,1,4,2},{4,2,3,3},{2,3,3,3},{3,3,4,4},{4,4,4,5},{4,5,3,6},{3,6,1,6},{1,6,0,5}); break;
@@ -627,6 +823,16 @@ private:
             case '>': DRAW_S({0,0,4,3},{4,3,0,6}); break;
             case '_': DRAW_S({0,6,4,6}); break;
             case '^': DRAW_S({0,2,2,0},{2,0,4,2}); break;
+            case ';': fill_rect(ox + 1.5f * sx, oy + 1.6f * sy, std::max(1.1f, hw * 1.8f), std::max(1.1f, hw * 1.8f), c);
+                      DRAW_S({2,4,1,6}); break;
+            case '!': DRAW_S({2,0,2,4});
+                      fill_rect(ox + 1.5f * sx, oy + 5.2f * sy, std::max(1.2f, hw * 2.0f), std::max(1.2f, hw * 2.0f), c); break;
+            case '?': DRAW_S({0,1,1,0},{1,0,3,0},{3,0,4,1},{4,1,4,2},{4,2,2,3},{2,3,2,4});
+                      fill_rect(ox + 1.5f * sx, oy + 5.2f * sy, std::max(1.2f, hw * 2.0f), std::max(1.2f, hw * 2.0f), c); break;
+            case '\'': DRAW_S({2,0,2,2}); break;
+            case '"': DRAW_S({1,0,1,2},{3,0,3,2}); break;
+            case '~': DRAW_S({0,3,1,2},{1,2,3,4},{3,4,4,3}); break;
+            case '&': DRAW_S({4,6,0,2},{0,2,1,0},{1,0,2,0},{2,0,3,1},{3,1,0,4},{0,4,0,5},{0,5,1,6},{1,6,3,6},{3,6,4,4}); break;
             default: break;
         }
         #undef DRAW_S

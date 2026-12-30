@@ -1,0 +1,122 @@
+# X01 Aethel FORMEL FX — ARCHIVE VOL. 06: DELAYS, REVERBS, CHORUS, PHASERS & SPATIAL (12 Canonical Processors)
+# Historic reference equations (Schroeder, RE-201, Dimension-D, Phase 90, Uni-Vibe) — Drop into ~/.config/aethel-audio/formulas/
+
+cat=06 SPACE
+name=RE-201 SPACE ECHO DUB
+kind=fx
+os=1
+aux1=0.0
+aux2=0.45
+out=0.0
+formula=wow = depth[0..4=1.1]*sin(tau*0.65*t + ch*0.9) + 0.35*sin(tau*4.3*t); tm = clamp(ms[40..900=320] + ch*spread[-40..40=14] + wow, 10, 1200); e = comb(adaa_tanh(drive[0.5..4=1.5]*x), tm, fb[0..0.92=0.62], tone[600..12000=3200]); out = hp(e, 140, 0.7)
+notes=1974 Roland RE-201 Space Echo: tape wow/flutter modulated delay line with dark head-damped dub feedback loop.
+---
+cat=06 SPACE
+name=DUB PING-PONG STEREO
+kind=fx
+os=1
+aux1=0.0
+aux2=0.45
+out=0.0
+formula=tm = ms[40..800=240]; d1 = comb(l + 0.3*r, tm, fb[0..0.9=0.58], tone[800..12000=3800]); d2 = comb(r + 0.5*d1, tm*1.5, fb*0.92, tone*0.85); out_l = hp(d1, 160, 0.7); out_r = hp(d2, 160, 0.7)
+notes=Cross-fed rhythmic 1 : 1.5 dotted-eighth stereo dub delay with warm high-frequency erosion per echo.
+---
+cat=06 SPACE
+name=SLAPBACK TAPE ECHO
+kind=fx
+os=1
+aux1=0.0
+aux2=0.38
+out=0.0
+formula=tm = ms[35..190=92] + ch*8.0 + 0.6*sin(tau*1.8*t); d = delay(adaa_tanh(drive[0.6..4=1.6]*x), tm); out = lp(hp(d, 180, 0.7), tone[1200..12000=4600], 0.75)
+notes=1950s Sun Studio single-head tape slapback echo for vocals, guitars and snare depth.
+---
+cat=06 SPACE
+name=SCHROEDER DARK HALL
+kind=fx
+os=1
+aux1=0.0
+aux2=0.38
+out=0.0
+formula=sz = size[0.5..2.2=1.15]; fb = decay[0.3..0.94=0.82]; dp = damp[800..12000=3400]; s = 0.25*(comb(x, 29.7*sz+ch*1.7, fb, dp) + comb(x, 37.1*sz+ch*2.3, fb, dp) + comb(x, 41.1*sz+ch*1.1, fb, dp) + comb(x, 43.7*sz+ch*2.9, fb, dp)); d = apf(apf(s, 5.1*sz, 0.7), 1.7*sz, 0.7); out = hp(d, 110, 0.7)
+notes=1962 Manfred Schroeder canonical reverb: 4 prime-ratio damped parallel comb filters into 2 series allpass diffusers.
+---
+cat=06 SPACE
+name=METALLIC STUDIO PLATE
+kind=fx
+os=1
+aux1=0.0
+aux2=0.36
+out=0.0
+formula=pre = delay(x, pre_ms[1..80=14]); dif = apf(apf(pre, 4.3, 0.68), 11.7, 0.65); fb = decay[0.3..0.94=0.80]; dp = damp[1800..16000=7800]; out = 0.34*(comb(dif, 21.3+ch*1.3, fb, dp) + comb(dif, 28.9+ch*2.1, fb, dp) + comb(dif, 35.7+ch*0.9, fb, dp))
+notes=EMT-140 inspired bright studio plate reverb: pre-delay + dense input allpass diffusion into bright stereo combs.
+---
+cat=06 SPACE
+name=CONCRETE BUNKER ROOM
+kind=fx
+os=1
+aux1=0.0
+aux2=0.34
+out=0.0
+formula=sz = size[0.4..1.8=0.75]; fb = decay[0.2..0.85=0.62]; dp = damp[800..10000=4200]; s = 0.25*(comb(x, 11.3*sz+ch*0.9, fb, dp) + comb(x, 15.7*sz+ch*1.4, fb, dp) + comb(x, 19.3*sz+ch*0.6, fb, dp) + comb(x, 23.9*sz+ch*1.8, fb, dp)); out = apf(hp(s, 140, 0.7), 3.7*sz, 0.62)
+notes=Tight Berlin concrete room & early-reflection ambience for drums and percussion glue.
+---
+cat=06 SPACE
+name=DIMENSION-D BBD CHORUS
+kind=fx
+os=1
+aux1=0.0
+aux2=0.55
+out=0.0
+formula=l1 = sin(tau*rate[0.1..4=0.55]*t + ch*1.5708); l2 = sin(tau*rate*1.37*t + ch*3.1416); c1 = delay(x, 5.2 + depth[0.2..6=2.2]*l1); c2 = delay(x, 9.4 + depth*0.85*l2); out = lp(0.5*(c1 + c2), tone[2000..16000=9500], 0.7)
+notes=1979 Roland Dimension-D SDD-320 style quadrature dual-BBD lush stereo chorus with zero pitch wobble.
+---
+cat=06 SPACE
+name=PHASE-90 6-STAGE PHASER
+kind=fx
+os=2
+aux1=0.0
+aux2=0.60
+out=0.0
+formula=fc = base[180..3200=680]*pow(2, depth[0.2..3.2=1.8]*sin(tau*rate[0.05..6=0.42]*t + ch*spread[0..1.57=0.65])); s = x + fb[-0.8..0.8=0.45]*prev; p = ap(ap(ap(ap(ap(ap(s, fc), fc*1.12), fc*1.25), fc*1.4), fc*1.58), fc*1.78); out = 0.55*x + 0.55*p
+notes=Classic 6-stage cascaded analog allpass phaser with stereo LFO offset and bipolar resonance feedback.
+---
+cat=06 SPACE
+name=THROUGH-ZERO FLANGER
+kind=fx
+os=2
+aux1=0.0
+aux2=0.55
+out=0.0
+formula=d0 = delay(x, 3.0); dm = delay(x + prev*fb[-0.85..0.85=0.55], 3.0 + depth[0.2..2.8=2.2]*sin(tau*rate[0.05..4=0.28]*t + ch*0.4)); out = 0.55*d0 - 0.55*dm
+notes=Authentic 1966 dual-tape-deck through-zero flanger sweeping directly through the phase-cancellation null point.
+---
+cat=06 SPACE
+name=UNI-VIBE OPTICAL PHASER
+kind=fx
+os=2
+aux1=0.0
+aux2=0.60
+out=0.0
+formula=lfo = 0.5 + 0.5*sin(tau*rate[0.2..9=1.8]*t + ch*0.5); sw = pow(lfo, 1.8)*depth[0.5..3=2.0]; fc = 240*pow(2, sw); p = ap(ap(ap(ap(x + fb[0..0.7=0.38]*prev, fc*0.8), fc*1.4), fc*2.9), fc*5.6); out = 0.5*x + 0.6*p
+notes=1969 Shin-ei Uni-Vibe: staggered asymmetric 4-stage photocell frequencies creating hypnotic throbbing swirl.
+---
+cat=06 SPACE
+name=STEREO TREMOLO AUTOPAN
+kind=fx
+os=1
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=lfo = 0.5 + 0.5*sin(tau*rate[0.2..16=3.2]*t + ch*pan[0..3.1416=3.1416]); sh = lerp(lfo, smoothstep(0.35, 0.65, lfo), shape[0..1=0.25]); out = x*(1 - depth[0..1=0.72]*(1 - sh))
+notes=Fender tube tremolo to full 180-degree stereo auto-pan with continuous sine-to-chopper wave shaping.
+---
+cat=06 SPACE
+name=RING MOD + FREEZE COMB
+kind=fx
+os=2
+aux1=0.0
+aux2=0.55
+out=0.0
+formula=car = sin(tau*rm_hz[15..2400=140]*t + ch*0.7); r = lerp(x, x*car, ring[0..1=0.45]); ms = clamp(1000/max(tune[35..800=110], 25), 1.2, 40); out = comb(r, ms, fb[0..0.985=0.88], tone[600..12000=4800])
+notes=Quadrature ring modulator feeding a tuned sympathetic comb resonator for metallic drones and alien percussion.

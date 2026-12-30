@@ -44,7 +44,8 @@ public:
         }
     }
 
-    // Upsample 1 sample -> 2 samples at 2x sample rate
+    // Upsample 1 sample -> 2 time-ordered samples at 2x sample rate (70.0 dB image rejection):
+    //   H(z) = 0.5 * (A(z^2) + z^-1 * B(z^2)) -> y0 = A(x), y1 = B(x)
     inline void upsample(float x, float &y0, float &y1) noexcept {
         y0 = step_ap(x,  kA0, m_up_ax[0], m_up_ay[0]);
         y0 = step_ap(y0, kA1, m_up_ax[1], m_up_ay[1]);
@@ -53,13 +54,14 @@ public:
         y1 = step_ap(y1, kB1, m_up_bx[1], m_up_by[1]);
     }
 
-    // Downsample 2 samples at 2x rate -> 1 bandlimited sample at 1x rate
+    // Downsample 2 time-ordered samples (x0 earlier, x1 later) -> 1 bandlimited sample (72.2 dB stopband!):
+    //   H(z) = 0.5 * (A(z^2) * x[2n+1] + B(z^2) * x[2n])
     inline float downsample(float x0, float x1) noexcept {
-        float a = step_ap(x0, kA0, m_dn_ax[0], m_dn_ay[0]);
-        a       = step_ap(a,  kA1, m_dn_ax[1], m_dn_ay[1]);
-
-        float b = step_ap(x1, kB0, m_dn_bx[0], m_dn_by[0]);
+        float b = step_ap(x0, kB0, m_dn_bx[0], m_dn_by[0]);
         b       = step_ap(b,  kB1, m_dn_bx[1], m_dn_by[1]);
+
+        float a = step_ap(x1, kA0, m_dn_ax[0], m_dn_ay[0]);
+        a       = step_ap(a,  kA1, m_dn_ax[1], m_dn_ay[1]);
         return 0.5f * (a + b);
     }
 

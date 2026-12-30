@@ -1,0 +1,122 @@
+# X01 Aethel FORMEL — ARCHIVE VOL. 03: PHYSICAL MODELING, DRUMS & CHAOS (12 Canonical Instruments)
+# Historic reference equations (1978-2026) — Drop into ~/.config/aethel-audio/formulas/
+
+cat=03 PHYS
+name=KARPLUS ACOUSTIC PLUCK
+kind=synth
+os=2
+aux1=0.005
+aux2=0.72
+out=+7.0
+formula=ex = t<0.0035 ? lp(noise()*vel, pick[600..14000=4800], 0.7) : 0; ms = clamp(1000/max(freq, 28) - 0.04, 0.25, 36); out = comb(ex, ms, damp[0.85..0.996=0.991], tone[600..14000=5400])
+notes=1983 Karplus-Strong digital waveguide plucked string using cubic fractional delay comb and 1-pole loop damping.
+---
+cat=03 PHYS
+name=METALLIC STRING PLATE
+kind=synth
+os=2
+aux1=0.005
+aux2=0.76
+out=0.0
+formula=ex = t<0.0025 ? hp(noise()*vel, 400, 0.7) : 0; ms = clamp(1000/max(freq, 35), 0.3, 30); c = comb(ex, ms, decay[0.85..0.995=0.988], bright[1200..16000=9500]); out = apf(c, ms*0.37, disp[-0.8..0.8=0.58])
+notes=Stiff metallic waveguide string: fractional comb cascaded into Schroeder allpass dispersion for piano/plate sheen.
+---
+cat=03 PHYS
+name=BOWED HELMHOLTZ CELLO
+kind=synth
+os=2
+aux1=0.22
+aux2=0.68
+out=+10.0
+formula=ms = clamp(1000/max(freq, 35), 0.3, 30); ex = adaa_tanh(press[0.5..8=3.2]*(bow[0.1..1=0.45]*env - prev))*0.35; c = comb(ex, ms, 0.985, tone[500..9000=2600]); out = lp(c, tone*1.4, 0.9)*env
+notes=Non-linear stick-slip Helmholtz bowed string exciter feeding a tuned fractional waveguide resonator.
+---
+cat=03 PHYS
+name=MODAL CONCRETE BAR
+kind=synth
+os=2
+aux1=0.005
+aux2=0.62
+out=+0.5
+formula=ex = t<0.002 ? noise()*vel*2.5 : 0; m1 = bp(ex, freq, q[8..24=20]); m2 = bp(ex, min(freq*2.756, 16000), q*0.85); m3 = bp(ex, min(freq*5.404, 16000), q*0.65); out = adaa_tanh(drive[0.5..5=1.6]*(m1 + 0.65*m2 + 0.35*m3)*2.2)
+notes=3-mode Euler-Bernoulli free bar modal bank (1 : 2.756 : 5.404) excited by a 2ms Dirac noise mallet strike.
+---
+cat=03 PHYS
+name=TR-808 SUB KICK
+kind=synth
+os=2
+aux1=0.005
+aux2=0.58
+out=+0.5
+formula=pe = exp(-t*sweep[15..160=68]); f0 = tune[32..85=46]; ph = f0*t + (pitch[1..8=3.8]*f0/sweep)*(1 - pe); click = exp(-t*420)*snap[0..1=0.35]*noise(); body = sin(tau*ph)*exp(-t*decay[1.2..14=3.2]); out = adaa_tanh(drive[0.8..6=1.9]*(body + click))
+notes=1980 Roland TR-808 bridged-T bass drum: exact analytic integrated pitch-sweep sine with click and tube warmth.
+---
+cat=03 PHYS
+name=TR-909 PUNCH KICK
+kind=synth
+os=2
+aux1=0.005
+aux2=0.40
+out=+0.5
+formula=pe = exp(-t*sweep[30..220=105]); f0 = tune[40..95=54]; ph = f0*t + (punch[2..12=6.2]*f0/sweep)*(1 - pe); click = lp(noise(), 4200, 0.7)*exp(-t*280)*attack[0..1.5=0.75]; body = sin(tau*ph)*exp(-t*decay[2.5..18=6.5]); out = adaa_tanh(drive[1..8=2.8]*(body + click))
+notes=1983 Roland TR-909 techno kick: fast high-ratio pitch transient, filtered beater click and asymmetric drive.
+---
+cat=03 PHYS
+name=TR-808 SNARE DRUM
+kind=synth
+os=2
+aux1=0.005
+aux2=0.34
+out=0.0
+formula=b1 = sin(tau*tone[120..300=182]*t)*exp(-t*18); b2 = sin(tau*tone*1.82*t)*exp(-t*24); sn = hp(noise(), wire[1200..7000=2600], 0.8)*exp(-t*decay[4..32=12])*snappy[0..1.5=0.85]; out = adaa_tanh(drive[0.8..6=1.8]*(0.65*b1 + 0.35*b2 + sn))
+notes=1980 Roland TR-808 dual-resonator snare: 182Hz + 330Hz bridged-T drum shells blended with high-passed wire snap.
+---
+cat=03 PHYS
+name=TR-909 METALLIC HAT
+kind=synth
+os=2
+aux1=0.005
+aux2=0.22
+out=+2.5
+formula=r = pitch[0.6..2=1.0]; m = sqr(205.3*r*t) + sqr(304.4*r*t) + sqr(369.6*r*t) + sqr(522.7*r*t) + sqr(540.0*r*t) + sqr(800.0*r*t); f = hp(bp(m*0.22, tone[4000..15000=9200], 1.2), 6200, 0.8); out = adaa_tanh(f*2.0)*exp(-t*decay[4..65=26])
+notes=Classic 6-oscillator inharmonic Schmitt-trigger metallic cymbal cluster through steep high-pass air band.
+---
+cat=03 PHYS
+name=SYNTH HAND CLAP 808
+kind=synth
+os=2
+aux1=0.005
+aux2=0.36
+out=+3.5
+formula=b1 = exp(-abs(t-0.000)*280); b2 = exp(-abs(t-0.011)*260); b3 = exp(-abs(t-0.022)*240); tail = t>0.028 ? exp(-(t-0.028)*decay[3..24=9.5]) : 0; n = bp(noise(), tone[700..3200=1250], q[0.7..4=1.6]); out = adaa_tanh(drive[1..6=2.4]*n*(b1+b2+b3+0.75*tail))
+notes=Classic 3-burst staggered 11ms hand-clap envelope + diffused bandpass noise tail.
+---
+cat=03 PHYS
+name=FM TECHNO TOM CONGA
+kind=synth
+os=2
+aux1=0.005
+aux2=0.40
+out=+0.5
+formula=pe = exp(-t*sweep[12..90=38]); f = freq*(1 + bend[0..2.5=0.85]*pe); m = sin(tau*f*ratio[1..4=1.62]*t); out = adaa_tanh(drive[0.8..6=2.0]*sin(tau*f*t + idx[0..5=1.8]*pe*m))*exp(-t*decay[2..18=6.5])
+notes=Key-tracked FM techno tom / conga: pitched membrane sweep with velocity-reactive harmonic snap.
+---
+cat=03 PHYS
+name=CHAOS RECURRENCE DRONE
+kind=synth
+os=2
+aux1=0.08
+aux2=0.68
+out=-6.0
+formula=c = adaa_tanh(chaos[1..9=3.8]*prev + sin(w*ratio[0.5..4=1.5] + ch*0.18)); out = bp(c + 0.35*saw(phase), cutoff[140..10000=1600]*(0.35+env), res[0.8..8=2.8])*env
+notes=Chaotic nonlinear feedback map creating evolving industrial overtones and dark Berlin drone textures.
+---
+cat=03 PHYS
+name=KARPLUS CHORD HARP
+kind=synth
+os=2
+aux1=0.005
+aux2=0.78
+out=+7.5
+formula=ex = t<0.004 ? lp(noise()*vel, 6500, 0.7) : 0; m1 = clamp(1000/max(freq, 30), 0.25, 34); m2 = clamp(1000/max(freq*1.4983, 30), 0.25, 34); out = 0.6*comb(ex, m1, decay[0.9..0.996=0.992], tone[800..14000=6200]) + fifth[0..1=0.55]*comb(ex, m2, decay, tone*0.85)
+notes=Dual coupled physical waveguide strings tuned a perfect fifth apart for resonant harp and ambient plucks.

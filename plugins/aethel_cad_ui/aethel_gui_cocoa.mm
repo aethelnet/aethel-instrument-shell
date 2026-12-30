@@ -39,6 +39,7 @@
 
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
 
 - (void)onTick:(NSTimer *)timer {
     (void)timer;
@@ -97,11 +98,53 @@
 
 - (void)mouseDown:(NSEvent *)event {
     if (!_ui) return;
+    if (self.window) [self.window makeFirstResponder:self];
     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
     const bool shift = ([event modifierFlags] & NSEventModifierFlagShift) != 0;
     _ui->on_mouse_down(static_cast<float>(p.x), static_cast<float>(p.y), shift, false);
     _ui->render(0.0f);
     [self setNeedsDisplay:YES];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (!_ui) { [super keyDown:event]; return; }
+    const NSEventModifierFlags mods = [event modifierFlags];
+    const bool shift = (mods & NSEventModifierFlagShift) != 0;
+    const bool ctrl  = (mods & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
+    const unsigned short vk = [event keyCode];
+    uint32_t kc = aethel_ui::Key_None;
+    char ch = 0;
+    switch (vk) {
+        case 51:  kc = aethel_ui::Key_Backspace; break;
+        case 48:  kc = aethel_ui::Key_Tab;       break;
+        case 36:
+        case 76:  kc = aethel_ui::Key_Return;    break;
+        case 53:  kc = aethel_ui::Key_Escape;    break;
+        case 123: kc = aethel_ui::Key_Left;      break;
+        case 124: kc = aethel_ui::Key_Right;     break;
+        case 126: kc = aethel_ui::Key_Up;        break;
+        case 125: kc = aethel_ui::Key_Down;      break;
+        case 115: kc = aethel_ui::Key_Home;      break;
+        case 119: kc = aethel_ui::Key_End;       break;
+        case 117: kc = aethel_ui::Key_Delete;    break;
+        default: {
+            NSString *chars = ctrl ? [event charactersIgnoringModifiers] : [event characters];
+            if (chars && [chars length] > 0) {
+                unichar u = [chars characterAtIndex:0];
+                if (u >= 32 && u <= 126) {
+                    ch = static_cast<char>(u);
+                    if (ctrl && ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                }
+            }
+            break;
+        }
+    }
+    if ((kc != aethel_ui::Key_None || ch != 0) && _ui->on_key_down(kc, ch, ctrl, shift)) {
+        _ui->render(0.0f);
+        [self setNeedsDisplay:YES];
+        return;
+    }
+    [super keyDown:event];
 }
 
 - (void)rightMouseDown:(NSEvent *)event {
@@ -188,6 +231,21 @@ void cocoa_request_redraw(void *view_handle) {
     if (!view_handle) return;
     AETHEL_COCOA_VIEW_CLASS *view = (__bridge AETHEL_COCOA_VIEW_CLASS *)view_handle;
     [view setNeedsDisplay:YES];
+}
+
+std::string cocoa_get_clipboard() {
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    NSString *s = [pb stringForType:NSPasteboardTypeString];
+    if (!s) return {};
+    const char *utf8 = [s UTF8String];
+    return utf8 ? std::string(utf8) : std::string{};
+}
+
+void cocoa_set_clipboard(const std::string &text) {
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb clearContents];
+    NSString *s = [NSString stringWithUTF8String:text.c_str()];
+    if (s) [pb setString:s forType:NSPasteboardTypeString];
 }
 
 } // namespace aethel_ui

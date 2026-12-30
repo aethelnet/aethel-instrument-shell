@@ -383,7 +383,7 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
     // 10 Unmistakable Berlin/Berghain/Industrial/Acid/Choir Factory Presets
     // Order: [P1_SWARM, P2_RING, P3_VAC, P4_MORPH, P5_MAT, P6_CHAOS, P7_SYNC, P8_CUT, P9_RATE, P10_CMIX, P11_DRV, P12_STG, TOPO]
     spec.presets = {
-        {"K\xC3\x96RPER MONOLITH", {0.52, 0.58, 0.54, 0.34, 0.42, 0.32, 0.36, 0.56, 0.44, 0.58, 0.48, 0.46, 0.0}},
+        {"K\xC3\x96RPER MONOLITH", {0.52, 0.58, 0.46, 0.34, 0.42, 0.32, 0.18, 0.54, 0.44, 0.58, 0.34, 0.42, 0.0}},
         {"BERGHAIN REESE",         {0.84, 0.36, 0.62, 0.14, 0.35, 0.24, 0.22, 0.42, 0.26, 0.32, 0.64, 0.38, 1.0}},
         {"DARK CHOIR CORPUS",      {0.68, 0.78, 0.80, 0.28, 0.96, 0.38, 0.20, 0.72, 0.28, 0.88, 0.36, 0.76, 0.0}},
         {"HARD-SYNC ACID",         {0.18, 0.44, 0.26, 0.48, 0.62, 0.22, 0.84, 0.48, 0.58, 0.64, 0.82, 0.24, 2.0}},
@@ -405,32 +405,32 @@ static std::unique_ptr<AethelCadUi> create_koerper_ui(AethelKoerperPlug *plug) {
     spec.sliders = {
         // Row 0
         {pid_SWARM,        "SWARM DETUNE",    0.0, 1.0, kParamRanges[pid_SWARM].def_v,        false,
-         "P1 SWARM  /  5-OSC POLYBLEP ANALOG SUPERSAW & BERGHAIN REESE STEREO DETUNE"},
+         "P1 SWARM  /  5-OSC POLYBLEP ANALOG SUPERSAW & BERGHAIN REESE STEREO DETUNE", ControlKind::PrecisionDial},
         {pid_BODY_RING,    "CORPUS RING Q",   0.0, 1.0, kParamRanges[pid_BODY_RING].def_v,    false,
-         "P2 RING Q  /  8-MODE PHYSICAL CORPUS RESONANCE DECAY (CABINET TO CATHEDRAL)"},
+         "P2 RING Q  /  8-MODE PHYSICAL CORPUS RESONANCE DECAY (CABINET TO CATHEDRAL)", ControlKind::PrecisionDial},
         {pid_VACTROL_ENV,  "VACTROL ENV",     0.0, 1.0, kParamRanges[pid_VACTROL_ENV].def_v,  false,
-         "P3 VACTROL  /  PERC STAB -> BUCHLA 292 CDS OPTICAL RING -> WAREHOUSE PAD"},
+         "P3 VACTROL  /  PERC STAB -> BUCHLA 292 CDS OPTICAL RING -> WAREHOUSE PAD", ControlKind::VernierFader},
         // Row 1
         {pid_OSC_MORPH,    "OSC MORPH",       0.0, 1.0, kParamRanges[pid_OSC_MORPH].def_v,    false,
-         "P4 MORPH  /  SUB-HEAVY SAW -> HOLLOW PWM SQUARE -> 5TH/OCT POWER CHORD STACK"},
+         "P4 MORPH  /  SUB-HEAVY SAW -> HOLLOW PWM SQUARE -> 5TH/OCT POWER CHORD STACK", ControlKind::PrecisionDial},
         {pid_MATERIAL,     "BODY MATERIAL",   0.0, 1.0, kParamRanges[pid_MATERIAL].def_v,     false,
-         "P5 MATERIAL  /  WOOD CHEST -> CONCRETE BUNKER -> STEEL PLATE -> DARK CHOIR"},
+         "P5 MATERIAL  /  WOOD CHEST -> CONCRETE BUNKER -> STEEL PLATE -> DARK CHOIR", ControlKind::PrecisionDial},
         {pid_CHAOS_DEPTH,  "LORENZ CHAOS",    0.0, 1.0, kParamRanges[pid_CHAOS_DEPTH].def_v,  false,
-         "P6 CHAOS  /  3D LORENZ ATTRACTOR WARPING SWARM/SYNC (X), LADDER (Y) & BODY (Z)"},
+         "P6 CHAOS  /  3D LORENZ ATTRACTOR WARPING SWARM/SYNC (X), LADDER (Y) & BODY (Z)", ControlKind::PrecisionDial},
         // Row 2
         {pid_SYNC_FOLD,    "SYNC / FOLD",     0.0, 1.0, kParamRanges[pid_SYNC_FOLD].def_v,    false,
-         "P7 SYNC/FOLD  /  POLYBLEP HARD-SYNC SCREAMER + ANALOG WAVEFOLDER GRIT"},
+         "P7 SYNC/FOLD  /  POLYBLEP HARD-SYNC SCREAMER + ANALOG WAVEFOLDER GRIT", ControlKind::PrecisionDial},
         {pid_ODE_CUTOFF,   "ODE 24DB CUTOFF", 0.0, 1.0, kParamRanges[pid_ODE_CUTOFF].def_v,   false,
-         "P8 ODE CUTOFF  /  PER-VOICE 4-POLE 24DB/OCT SATURATING LIQUID-ODE LADDER"},
+         "P8 ODE CUTOFF  /  PER-VOICE 4-POLE 24DB/OCT SATURATING LIQUID-ODE LADDER", ControlKind::PrecisionDial},
         {pid_CHAOS_RATE,   "CHAOS RATE",      0.0, 1.0, kParamRanges[pid_CHAOS_RATE].def_v,   false,
-         "P9 CHAOS RATE  /  LORENZ DIFFERENTIAL EQUATION INTEGRATION SPEED"},
+         "P9 CHAOS RATE  /  LORENZ DIFFERENTIAL EQUATION INTEGRATION SPEED", ControlKind::PrecisionDial},
         // Row 3
         {pid_CORPUS_MIX,   "CORPUS MIX",      0.0, 1.0, kParamRanges[pid_CORPUS_MIX].def_v,   false,
-         "P10 CORPUS MIX  /  ANALOG SWARM DIRECT <-> 8-MODE PHYSICAL K\xC3\x96RPER BODY"},
+         "P10 CORPUS MIX  /  ANALOG SWARM DIRECT <-> 8-MODE PHYSICAL K\xC3\x96RPER BODY", ControlKind::VernierFader},
         {pid_ODE_DRIVE,    "ODE DRIVE / RES", 0.0, 1.0, kParamRanges[pid_ODE_DRIVE].def_v,    false,
-         "P11 ODE DRIVE  /  4-POLE TRANSISTOR SATURATION + BASS-COMPENSATED RESONANCE"},
+         "P11 ODE DRIVE  /  4-POLE TRANSISTOR SATURATION + BASS-COMPENSATED RESONANCE", ControlKind::PrecisionDial},
         {pid_BERLIN_STAGE, "WAREHOUSE STAGE", 0.0, 1.0, kParamRanges[pid_BERLIN_STAGE].def_v, false,
-         "P12 STAGE  /  BBD ENSEMBLE CHORUS + CONCRETE DIFFUSION + ZERFALL TAPE"}
+         "P12 STAGE  /  BBD ENSEMBLE CHORUS + CONCRETE DIFFUSION + ZERFALL TAPE", ControlKind::VernierFader}
     };
 
     PluginUiCallbacks cb{};

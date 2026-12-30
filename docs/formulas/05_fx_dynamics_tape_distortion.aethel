@@ -1,0 +1,122 @@
+# X01 Aethel FORMEL FX — ARCHIVE VOL. 05: DYNAMICS, TAPE, TUBES, FUZZ & LO-FI (12 Canonical Processors)
+# Studio reference equations (1176, LA-2A, SSL Bus, Studer Tape, RAT, SP-1200) — Drop into ~/.config/aethel-audio/formulas/
+
+cat=05 DYN
+name=1176 FET PEAK LIMITER
+kind=fx
+os=4
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=e = envf(x, att[0.2..15=0.8], rel[15..400=65]); g = 1/(1 + ratio[1..20=8.0]*max(0, e - thresh[0.04..0.8=0.18])); out = adaa_tanh(x*g*makeup[0.5..5=1.8])
+notes=1967 UREI 1176 FET style ultra-fast peak limiter with aggressive high-ratio snap and output transformer tanh glue.
+---
+cat=05 DYN
+name=LA-2A OPTICAL LEVELER
+kind=fx
+os=2
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=e1 = envf(x, 12, 90); e2 = envf(x, 18, rel[180..1800=680]); opt = 0.45*e1 + 0.55*e2; g = 1/(1 + peak_red[0.5..10=3.5]*max(0, opt - thresh[0.04..0.8=0.16])); out = adaa_atan(x*g*gain[0.5..4=1.55])
+notes=1965 Teletronix LA-2A T4B electro-optical cell: dual-stage program-dependent release into smooth triode glow.
+---
+cat=05 DYN
+name=SSL G-BUS GLUE COMP
+kind=fx
+os=2
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=sc = hp(x, sc_hpf[20..260=95], 0.7); e = envf(sc, att[1..40=10], rel[30..600=120]); g = 1/(1 + ratio[1..10=4.0]*max(0, e - thresh[0.05..0.85=0.22])); out = adaa_atan(x*g*makeup[0.5..4=1.45])
+notes=1980s SSL 4000G VCA mix-bus glue compressor with 95Hz sidechain HPF so kicks stay massive and punchy.
+---
+cat=05 DYN
+name=TRANSIENT SHAPER DUAL
+kind=fx
+os=2
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=fast = envf(x, 0.8, 18); slow = envf(x, 18, 160); tr = max(0, fast - slow); sus = max(0, slow - fast); g = clamp(1 + attack[-1..4=1.6]*tr*3.5 + sustain[-0.8..2.5=0.0]*sus*2.5, 0.15, 3.5); out = adaa_tanh(x*g)
+notes=SPL-style level-independent dual-envelope differential transient designer for independent attack and room sustain.
+---
+cat=05 DYN
+name=STUDIO NOISE GATE
+kind=fx
+os=1
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=e = envf(x, att[0.5..25=2.5], rel[20..600=110]); op = smoothstep(thresh[0.005..0.4=0.05]*0.6, thresh, e); g = lerp(floor[0..0.5=0.02], 1.0, op); out = x*g
+notes=Click-free soft-knee studio noise gate & downward expander with adjustable attenuation floor.
+---
+cat=05 DYN
+name=MASTERING ADAA CLIPPER
+kind=fx
+os=8
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=c = ceil[0.2..1.0=0.85]; a = x*drive[0.5..8=1.8]/c; soft = adaa_tanh(a); hard = adaa_clip(a); out = lerp(hard, soft, knee[0..1=0.25])*c
+notes=8x Polyphase + 1st-order ADAA mastering clipper morphing seamlessly between transparent hard ceiling and soft knee.
+---
+cat=05 DYN
+name=STUDER A800 TAPE SAT
+kind=fx
+os=4
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=hb = peak(x, 82, 0.9, bump[0..6=2.2]); d = hb*drive[0.5..12=2.8] + bias[-0.4..0.4=0.07] + hyst[0..0.4=0.16]*z1(hb); out = lp(adaa_tanh(d)/tanh(max(drive, 0.5)), tone[3000..18000=11500], 0.72)
+notes=2-inch analog master tape: 82Hz head bump, 1-sample magnetic hysteresis feedback, biased ADAA tanh & high roll-off.
+---
+cat=05 DYN
+name=CLASS-A TRIODE TUBE
+kind=fx
+os=4
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=g = drive[0.5..16=3.8]; a = x*g + asym[-0.6..0.6=0.18]*x*x; out = hp(lp(adaa_tanh(a)/tanh(max(g,0.5)), tone[1200..18000=10500], 0.7), 22, 0.7)
+notes=Asymmetric 12AX7 triode stage generating warm even 2nd harmonics with automatic gain compensation.
+---
+cat=05 DYN
+name=PROCO RAT SLEW FUZZ
+kind=fx
+os=4
+aux1=0.0
+aux2=1.0
+out=-1.0
+formula=sl = slew(x*drive[1..24=7.5], lm308[1500..14000=5200]); cl = adaa_clip(sl); out = lp(hp(cl, 75, 0.7), filter[800..12000=3800], 0.85)
+notes=1978 ProCo RAT op-amp fuzz: LM308 slew-rate limiting into silicon ADAA hard clipping and iconic passive tone filter.
+---
+cat=05 DYN
+name=OCTAVE-UP RECTIFIER FUZZ
+kind=fx
+os=4
+aux1=0.0
+aux2=0.85
+out=-1.0
+formula=r = abs(x)*2.0 - envf(x, 2, 40)*1.2; o = lerp(x, r, oct[0..1=0.75]); out = lp(adaa_tanh(drive[0.8..14=4.5]*o), tone[1200..16000=7200], 0.8)
+notes=1967 Octavia full-wave rectifier fuzz doubling the fundamental frequency with zero-DC envelope subtraction.
+---
+cat=05 DYN
+name=SP-1200 12-BIT CRUNCH
+kind=fx
+os=1
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=s = crush(x, rate[4000..32000=26040]); q = pow(2, bits[4..14=11.0]); qu = round(s*q)/q; out = lp(adaa_atan(drive[0.6..5=1.4]*qu), ssm_lp[1800..14000=7800], res[0.5..3.5=1.1])
+notes=1987 E-mu SP-1200 26.04 kHz / 12-bit sampler grit followed by resonant SSM2044 lowpass warmth.
+---
+cat=05 DYN
+name=CHEBYSHEV HARMONIC EXCITER
+kind=fx
+os=4
+aux1=0.0
+aux2=0.70
+out=0.0
+formula=h2 = 2*x*x - 1; h3 = 4*x*x*x - 3*x; h4 = 8*x*x*x*x - 8*x*x + 1; ex = even[0..1=0.28]*hp(h2, 180, 0.7) + odd[0..1=0.35]*h3 + air[0..1=0.22]*hp(h4, 2200, 0.7); out = adaa_tanh(x + ex)
+notes=Orthogonal Chebyshev polynomial waveshaper injecting surgical 2nd, 3rd and 4th harmonics without intermodulation mud.

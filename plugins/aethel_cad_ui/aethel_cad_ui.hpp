@@ -16,6 +16,21 @@
 
 namespace aethel_ui {
 
+enum KeyCode : uint32_t {
+    Key_None      = 0,
+    Key_Backspace = 8,
+    Key_Tab       = 9,
+    Key_Return    = 13,
+    Key_Escape    = 27,
+    Key_Left      = 0x101,
+    Key_Right     = 0x102,
+    Key_Up        = 0x103,
+    Key_Down      = 0x104,
+    Key_Home      = 0x105,
+    Key_End       = 0x106,
+    Key_Delete    = 0x107
+};
+
 struct UiParamEvent {
     enum Type : uint8_t { Begin = 0, Change = 1, End = 2 };
     Type type{Change};
@@ -54,6 +69,13 @@ private:
     std::atomic<size_t> m_read{0};
 };
 
+enum class ControlKind : uint8_t {
+    VernierFader  = 0, // Classic horizontal caliper rail
+    PrecisionDial = 1, // Braun Atelier / R&S 270-deg machined rotary encoder
+    VerticalFader = 2, // Console channel-strip vertical attenuator
+    SteppedSwitch = 3  // Discrete detented selector pills
+};
+
 struct SliderSpec {
     uint32_t param_id{0};
     const char *label{""};
@@ -62,6 +84,8 @@ struct SliderSpec {
     double def_val{0.5};
     bool bipolar{false};
     const char *hint{nullptr};
+    ControlKind kind{ControlKind::VernierFader};
+    int step_count{0};
 };
 
 struct ModeBarSpec {
@@ -84,7 +108,7 @@ struct XyPadSpec {
 };
 
 struct FactoryPreset {
-    const char *name{""};
+    std::string name;
     std::vector<double> values; // indexed by param_id 0..param_count-1
 };
 
@@ -103,6 +127,16 @@ struct PluginUiCallbacks {
     std::function<bool(uint32_t new_w, uint32_t new_h)> on_resize_request;
     std::function<void()> on_test_trigger; // Optional synth audition pluck/chord trigger
     std::function<void()> on_panic;        // Optional synth all-notes-off panic
+    // Optional interactive stage & formula-editor hooks (zero overhead when unused)
+    std::function<bool(float lx, float ly, Rect stage_rect, bool shift, bool right_btn, bool dbl_click)> on_stage_click;
+    std::function<void(float lx, float ly, Rect stage_rect, bool shift)> on_stage_drag;
+    std::function<void()> on_stage_up;
+    std::function<void(float lx, float ly, Rect stage_rect)> on_stage_hover;
+    std::function<bool(uint32_t key_code, char ascii_ch, bool ctrl, bool shift)> on_key_down;
+    std::function<const char *(uint32_t param_id)> get_param_label;
+    std::function<ControlKind(uint32_t param_id)> get_control_kind;
+    std::function<bool(uint32_t param_id)> is_param_highlighted;
+    std::function<void(int preset_idx)> on_preset_loaded;
 };
 
 struct PluginUiSpec {
@@ -188,7 +222,32 @@ public:
     }
     [[nodiscard]] bool preset_menu_open() const noexcept { return m_preset_menu_open; }
     void set_preset_menu_open(bool open) noexcept { m_preset_menu_open = open; }
+    void set_factory_presets(std::vector<FactoryPreset> presets) {
+        m_spec.presets = std::move(presets);
+        if (m_preset_idx >= total_preset_count()) m_preset_idx = std::max(0, total_preset_count() - 1);
+        m_preset_scroll = std::clamp(m_preset_scroll, 0, std::max(0, static_cast<int>(filtered_preset_indices().size()) - preset_menu_max_visible()));
+    }
     [[nodiscard]] size_t user_preset_count() const noexcept { return m_user_presets.size(); }
+    [[nodiscard]] Rect stage_rect() const noexcept { return m_stage_rect; }
+    [[nodiscard]] int hovered_or_dragged_param_id() const noexcept {
+        if (m_drag_kind == DragKind::Slider && m_drag_slider_idx >= 0 &&
+            m_drag_slider_idx < static_cast<int>(m_spec.sliders.size())) {
+            return static_cast<int>(m_spec.sliders[static_cast<size_t>(m_drag_slider_idx)].param_id);
+        }
+        for (size_t i = 0; i < m_slider_rects.size() && i < m_spec.sliders.size(); ++i) {
+            if (m_slider_rects[i].contains(m_hover_x, m_hover_y)) {
+                return static_cast<int>(m_spec.sliders[i].param_id);
+            }
+        }
+        return -1;
+    }
+
+    bool on_key_down(uint32_t key_code, char ascii_ch, bool ctrl, bool shift) {
+        if (m_cb.on_key_down) {
+            return m_cb.on_key_down(key_code, ascii_ch, ctrl, shift);
+        }
+        return false;
+    }
 
     void set_resize_callback(std::function<bool(uint32_t, uint32_t)> fn) {
         m_cb.on_resize_request = std::move(fn);
@@ -294,6 +353,9 @@ public:
         }
 
         if (right_button) {
+            if (m_cb.on_stage_click && m_stage_rect.contains(x, y)) {
+                if (m_cb.on_stage_click(x, y, m_stage_rect, shift_held, true, false)) return;
+            }
             if (m_spec.xy_pad.enabled && m_stage_rect.contains(x, y)) {
                 push_undo_before_edit();
                 send_single_reset(m_spec.xy_pad.param_x, m_spec.xy_pad.x_def);
@@ -343,6 +405,18 @@ public:
             return;
         }
 
+        // 1b. Optional interactive stage click handler (e.g. formula editor focus / modular rack / XY pad)
+        if (m_cb.on_stage_click && m_stage_rect.contains(x, y)) {
+            if (m_cb.on_stage_click(x, y, m_stage_rect, shift_held, false, is_dbl)) {
+                if (m_cb.on_stage_drag) {
+                    m_drag_kind = DragKind::CustomStage;
+                    m_drag_start_x = x;
+                    m_drag_start_y = y;
+                }
+                return;
+            }
+        }
+
         // 2. Live Physics Stage 2D XY Reticle
         if (m_spec.xy_pad.enabled && m_stage_rect.contains(x, y)) {
             if (is_dbl) {
@@ -364,16 +438,19 @@ public:
             return;
         }
 
-        // 3. Vernier Caliper Attenuators
+        // 3. Modular Controls (Vernier Caliper Faders / Braun Precision Dials / Vertical Faders / Stepped Switches)
         for (size_t i = 0; i < m_slider_rects.size(); ++i) {
             if (m_slider_rects[i].contains(x, y)) {
                 const auto &s = m_spec.sliders[i];
+                const char *dyn_lbl = m_cb.get_param_label ? m_cb.get_param_label(s.param_id) : nullptr;
+                if (dyn_lbl && dyn_lbl[0] == '-' && dyn_lbl[1] == '\0') return; // Open blank bay
                 if (is_dbl) {
                     push_undo_before_edit();
                     send_single_reset(s.param_id, s.def_val);
                     commit_undo_after_edit();
                     return;
                 }
+                const ControlKind kind = resolve_control_kind(i);
                 push_undo_before_edit();
                 m_drag_kind = DragKind::Slider;
                 m_drag_slider_idx = static_cast<int>(i);
@@ -382,9 +459,16 @@ public:
                 m_drag_start_val_x = get_param(s.param_id);
                 emit(UiParamEvent::Begin, s.param_id, m_drag_start_val_x);
                 if (!shift_held) {
-                    apply_slider_absolute(i, x);
-                    m_drag_start_x = x;
-                    m_drag_start_val_x = get_param(s.param_id);
+                    if (kind == ControlKind::VernierFader || kind == ControlKind::SteppedSwitch) {
+                        apply_slider_absolute(i, x);
+                        m_drag_start_x = x;
+                        m_drag_start_val_x = get_param(s.param_id);
+                    } else if (kind == ControlKind::VerticalFader) {
+                        apply_vertical_slider_absolute(i, y);
+                        m_drag_start_y = y;
+                        m_drag_start_val_x = get_param(s.param_id);
+                    }
+                    // PrecisionDial uses smooth relative vertical/diagonal pickup from current value (no jump!)
                 }
                 return;
             }
@@ -417,6 +501,14 @@ public:
         m_hover_x = x;
         m_hover_y = y;
 
+        if (m_drag_kind == DragKind::CustomStage) {
+            if (m_cb.on_stage_drag) m_cb.on_stage_drag(x, y, m_stage_rect, shift_held);
+            return;
+        }
+        if (m_drag_kind == DragKind::None && m_cb.on_stage_hover) {
+            m_cb.on_stage_hover(x, y, m_stage_rect);
+        }
+
         if (m_drag_kind == DragKind::XyStage && m_spec.xy_pad.enabled) {
             if (shift_held) {
                 const auto &xy = m_spec.xy_pad;
@@ -436,7 +528,23 @@ public:
                    m_drag_slider_idx < static_cast<int>(m_spec.sliders.size())) {
             const size_t idx = static_cast<size_t>(m_drag_slider_idx);
             const auto &s = m_spec.sliders[idx];
-            if (shift_held) {
+            const ControlKind kind = resolve_control_kind(idx);
+            if (kind == ControlKind::PrecisionDial) {
+                // Standard DAW vertical drag + subtle horizontal assist (Shift = 6x fine vernier!)
+                const float sens = shift_held ? 540.0f : 115.0f;
+                const double delta = (static_cast<double>(m_drag_start_y - y) + 0.30 * static_cast<double>(x - m_drag_start_x))
+                                   / static_cast<double>(sens) * (s.max_val - s.min_val);
+                emit(UiParamEvent::Change, s.param_id, std::clamp(m_drag_start_val_x + delta, s.min_val, s.max_val));
+            } else if (kind == ControlKind::VerticalFader) {
+                if (shift_held) {
+                    const double delta = (static_cast<double>(m_drag_start_y - y) / 260.0) * (s.max_val - s.min_val);
+                    emit(UiParamEvent::Change, s.param_id, std::clamp(m_drag_start_val_x + delta, s.min_val, s.max_val));
+                } else {
+                    apply_vertical_slider_absolute(idx, y);
+                    m_drag_start_y = y;
+                    m_drag_start_val_x = get_param(s.param_id);
+                }
+            } else if (shift_held) {
                 const Rect tr = slider_track_rect(m_slider_rects[idx]);
                 const double delta = ((x - m_drag_start_x) / std::max(40.0f, tr.w)) * 0.15 * (s.max_val - s.min_val);
                 emit(UiParamEvent::Change, s.param_id, std::clamp(m_drag_start_val_x + delta, s.min_val, s.max_val));
@@ -449,7 +557,9 @@ public:
     }
 
     void on_mouse_up() {
-        if (m_drag_kind == DragKind::XyStage && m_spec.xy_pad.enabled) {
+        if (m_drag_kind == DragKind::CustomStage) {
+            if (m_cb.on_stage_up) m_cb.on_stage_up();
+        } else if (m_drag_kind == DragKind::XyStage && m_spec.xy_pad.enabled) {
             emit(UiParamEvent::End, m_spec.xy_pad.param_x, get_param(m_spec.xy_pad.param_x));
             emit(UiParamEvent::End, m_spec.xy_pad.param_y, get_param(m_spec.xy_pad.param_y));
             commit_undo_after_edit();
@@ -467,10 +577,11 @@ public:
         const float x = phys_x / m_scale;
         const float y = phys_y / m_scale;
         if (m_preset_menu_open && preset_menu_rect().contains(x, y)) {
-            const int total = total_preset_count();
+            const int total = static_cast<int>(filtered_preset_indices().size());
             const int max_vis = std::max(1, preset_menu_max_visible());
             const int max_scroll = std::max(0, total - max_vis);
-            m_preset_scroll = std::clamp(m_preset_scroll + ((delta_steps > 0.0f) ? -1 : 1), 0, max_scroll);
+            const int step = (total > 24) ? 3 : 1;
+            m_preset_scroll = std::clamp(m_preset_scroll + ((delta_steps > 0.0f) ? -step : step), 0, max_scroll);
             return;
         }
         const double scale = shift_held ? 0.008 : 0.032;
@@ -486,7 +597,13 @@ public:
     }
 
 private:
-    enum class DragKind { None, XyStage, Slider, ResizeCorner };
+    enum class DragKind { None, XyStage, Slider, ResizeCorner, CustomStage };
+
+    ControlKind resolve_control_kind(size_t idx) const {
+        const auto &s = m_spec.sliders[idx];
+        if (m_cb.get_control_kind) return m_cb.get_control_kind(s.param_id);
+        return s.kind;
+    }
 
     void apply_theme_palette() noexcept {
         if (m_light_theme) {
@@ -670,6 +787,9 @@ private:
         }
         commit_undo_after_edit();
         m_preset_modified = false;
+        if (m_cb.on_preset_loaded) {
+            m_cb.on_preset_loaded(m_preset_idx);
+        }
     }
 
     void save_current_as_user_preset() {
@@ -687,14 +807,71 @@ private:
     }
 
     int preset_menu_max_visible() const noexcept {
-        return std::clamp(static_cast<int>((m_log_h - 118.0f) / 22.0f), 4, 12);
+        return std::clamp(static_cast<int>((m_log_h - 140.0f) / 22.0f), 4, 15);
+    }
+
+    // Extract short category label from "01 SUB / MINIMOOG" -> "SUB", "00 CORE / ..." -> "CORE", etc.
+    std::string preset_category_short(int idx) const {
+        const int n_fac = static_cast<int>(m_spec.presets.size());
+        if (idx >= n_fac) return "USER";
+        if (idx < 0 || idx >= n_fac) return "";
+        const std::string &nm = m_spec.presets[static_cast<size_t>(idx)].name;
+        const auto pos = nm.find(" / ");
+        if (pos == std::string::npos) return "";
+        std::string cat = nm.substr(0, pos);
+        // Strip leading numeric prefix like "01 " -> "SUB"
+        if (cat.size() > 3 && std::isdigit(static_cast<unsigned char>(cat[0])) &&
+            std::isdigit(static_cast<unsigned char>(cat[1])) && cat[2] == ' ') {
+            cat = cat.substr(3);
+        }
+        return cat;
+    }
+
+    std::string preset_display_title(int idx) const {
+        const int n_fac = static_cast<int>(m_spec.presets.size());
+        if (idx < 0 || idx >= total_preset_count()) return "";
+        if (idx >= n_fac) return m_user_presets[static_cast<size_t>(idx - n_fac)].name;
+        const std::string &nm = m_spec.presets[static_cast<size_t>(idx)].name;
+        const auto pos = nm.find(" / ");
+        return (pos == std::string::npos) ? nm : nm.substr(pos + 3);
+    }
+
+    std::vector<std::string> preset_category_tabs() const {
+        std::vector<std::string> cats;
+        const int total = total_preset_count();
+        for (int i = 0; i < total; ++i) {
+            std::string c = preset_category_short(i);
+            if (c.empty()) continue;
+            if (std::find(cats.begin(), cats.end(), c) == cats.end()) cats.push_back(std::move(c));
+        }
+        if (cats.size() < 2) return {};
+        cats.insert(cats.begin(), "ALL");
+        return cats;
+    }
+
+    std::vector<int> filtered_preset_indices() const {
+        std::vector<int> out;
+        const int total = total_preset_count();
+        out.reserve(static_cast<size_t>(total));
+        for (int i = 0; i < total; ++i) {
+            if (m_preset_cat_filter.empty() || m_preset_cat_filter == "ALL" ||
+                preset_category_short(i) == m_preset_cat_filter) {
+                out.push_back(i);
+            }
+        }
+        return out;
     }
 
     Rect preset_menu_rect() const noexcept {
         constexpr float kRowH = 22.0f;
-        const int vis = std::min(std::max(1, total_preset_count()), preset_menu_max_visible());
-        const float w = std::max(236.0f, m_ub.pre_next.right() - m_ub.pre_prev.x);
-        const float h = kRowH * static_cast<float>(vis + 1) + 2.0f; // +1 for [+ SAVE USER PRESET] row
+        const auto tabs = preset_category_tabs();
+        const bool has_tabs = !tabs.empty();
+        const int filtered_n = static_cast<int>(filtered_preset_indices().size());
+        const int vis = std::min(std::max(1, filtered_n), preset_menu_max_visible());
+        const float min_w = has_tabs ? 440.0f : 300.0f;
+        const float w = std::max(min_w, m_ub.pre_next.right() - m_ub.pre_prev.x);
+        const float extra_rows = has_tabs ? 2.0f : 1.0f; // Save row + optional Category Tab Bar
+        const float h = kRowH * (static_cast<float>(vis) + extra_rows) + 2.0f;
         return {m_ub.pre_prev.x, m_util_rect.bottom() - 1.0f, std::min(w, m_log_w - 8.0f), h};
     }
 
@@ -702,18 +879,49 @@ private:
         const Rect mr = preset_menu_rect();
         if (!mr.contains(x, y)) return false;
         constexpr float kRowH = 22.0f;
-        const int row = static_cast<int>((y - (mr.y + 1.0f)) / kRowH);
-        if (row == 0) {
+        const auto tabs = preset_category_tabs();
+        const bool has_tabs = !tabs.empty();
+        float cur_y = mr.y + 1.0f;
+
+        // Row 0 (optional): Category Filter Tab Bar
+        if (has_tabs) {
+            if (y >= cur_y && y < cur_y + kRowH) {
+                const float tw = (mr.w - 2.0f) / static_cast<float>(tabs.size());
+                const int ti = std::clamp(static_cast<int>((x - (mr.x + 1.0f)) / tw), 0, static_cast<int>(tabs.size()) - 1);
+                m_preset_cat_filter = (tabs[static_cast<size_t>(ti)] == "ALL") ? "" : tabs[static_cast<size_t>(ti)];
+                m_preset_scroll = 0;
+                return true;
+            }
+            cur_y += kRowH;
+        }
+
+        // Next Row: [+ SAVE CURRENT AS USER PRESET]
+        if (y >= cur_y && y < cur_y + kRowH) {
             save_current_as_user_preset();
             m_preset_menu_open = false;
             return true;
         }
-        const int idx = m_preset_scroll + (row - 1);
+        cur_y += kRowH;
+
+        const auto filtered = filtered_preset_indices();
+        const int total = static_cast<int>(filtered.size());
+        const int max_vis = preset_menu_max_visible();
+        const int max_scroll = std::max(0, total - max_vis);
+
+        // Right-edge scrollbar click jumps cleanly through long lists!
+        if (total > max_vis && x >= mr.right() - 14.0f) {
+            const float list_h = std::max(1.0f, mr.bottom() - cur_y);
+            const float u = std::clamp((y - cur_y) / list_h, 0.0f, 1.0f);
+            m_preset_scroll = std::clamp(static_cast<int>(std::lround(u * static_cast<float>(max_scroll))), 0, max_scroll);
+            return true;
+        }
+
+        const int row = static_cast<int>((y - cur_y) / kRowH);
+        const int fidx = m_preset_scroll + row;
         const int n_fac = static_cast<int>(m_spec.presets.size());
-        const int total = total_preset_count();
-        if (idx >= 0 && idx < total) {
-            // Check inline [X] delete button on user presets
-            if (idx >= n_fac && x >= (mr.right() - 24.0f)) {
+        if (fidx >= 0 && fidx < total) {
+            const int idx = filtered[static_cast<size_t>(fidx)];
+            if (idx >= n_fac && x >= (mr.right() - 32.0f)) {
                 const size_t uidx = static_cast<size_t>(idx - n_fac);
                 PresetStore::delete_user_preset(m_user_presets[uidx].file_path);
                 m_user_presets.erase(m_user_presets.begin() + static_cast<ptrdiff_t>(uidx));
@@ -833,7 +1041,21 @@ private:
     void apply_slider_absolute(size_t idx, float x) {
         const auto &s = m_spec.sliders[idx];
         const Rect tr = slider_track_rect(m_slider_rects[idx]);
-        const float n = std::clamp((x - tr.x) / std::max(10.0f, tr.w), 0.0f, 1.0f);
+        float n = std::clamp((x - tr.x) / std::max(10.0f, tr.w), 0.0f, 1.0f);
+        if (resolve_control_kind(idx) == ControlKind::SteppedSwitch && s.step_count > 1) {
+            n = std::round(n * static_cast<float>(s.step_count - 1)) / static_cast<float>(s.step_count - 1);
+        }
+        emit(UiParamEvent::Change, s.param_id, s.min_val + n * (s.max_val - s.min_val));
+    }
+
+    static Rect vertical_track_rect(Rect cell) noexcept {
+        return {cell.right() - 26.0f, cell.y + 8.0f, 4.0f, std::max(22.0f, cell.h - 16.0f)};
+    }
+
+    void apply_vertical_slider_absolute(size_t idx, float y) {
+        const auto &s = m_spec.sliders[idx];
+        const Rect vt = vertical_track_rect(m_slider_rects[idx]);
+        const float n = std::clamp(1.0f - (y - vt.y) / std::max(10.0f, vt.h), 0.0f, 1.0f);
         emit(UiParamEvent::Change, s.param_id, s.min_val + n * (s.max_val - s.min_val));
     }
 
@@ -933,7 +1155,7 @@ private:
             if (has_pre) {
                 const int idx = std::clamp(m_preset_idx, 0, total_pre - 1);
                 if (idx < n_fac) {
-                    std::snprintf(plbl, sizeof(plbl), "%02d %s%s", idx + 1, m_spec.presets[static_cast<size_t>(idx)].name, m_preset_modified ? "*" : "");
+                    std::snprintf(plbl, sizeof(plbl), "%02d %s%s", idx + 1, m_spec.presets[static_cast<size_t>(idx)].name.c_str(), m_preset_modified ? "*" : "");
                 } else {
                     const int uidx = idx - n_fac;
                     std::snprintf(plbl, sizeof(plbl), "U%d %s%s", uidx + 1, m_user_presets[static_cast<size_t>(uidx)].name.c_str(), m_preset_modified ? "*" : "");
@@ -1096,50 +1318,211 @@ private:
             const auto &s = m_spec.sliders[i];
             const Rect cell = m_slider_rects[i];
             const bool is_drag = (m_drag_kind == DragKind::Slider && m_drag_slider_idx == static_cast<int>(i));
-            const bool is_hov = cell.contains(m_hover_x, m_hover_y);
+            const bool is_hov  = cell.contains(m_hover_x, m_hover_y);
+            const bool is_hi   = m_cb.is_param_highlighted && m_cb.is_param_highlighted(s.param_id);
 
-            c.fill_rect(cell.x, cell.y, cell.w, cell.h, (is_drag || is_hov) ? p.panel_hov : p.panel);
+            const char *dyn_lbl = m_cb.get_param_label ? m_cb.get_param_label(s.param_id) : nullptr;
+            const char *eff_lbl = (dyn_lbl && *dyn_lbl) ? dyn_lbl : s.label;
+            const bool dim_unused = (eff_lbl[0] == '-' && eff_lbl[1] == '\0');
+
+            // Base cell surface + architectural blueprint borders
+            c.fill_rect(cell.x, cell.y, cell.w, cell.h,
+                        dim_unused ? p.bg : ((is_drag || is_hov) ? p.panel_hov : p.panel));
+            if (is_hi && !dim_unused) {
+                c.fill_rect(cell.x, cell.y, 3.0f, cell.h - 1.0f, p.accent);
+                c.fill_rect(cell.x + 3.0f, cell.y, cell.w - 3.0f, cell.h - 1.0f, p.accent.with_alpha(16));
+            }
             if ((static_cast<int>(i) % m_slider_cols) > 0) c.draw_vline(cell.x, cell.y, cell.bottom(), p.border);
             c.draw_hline(cell.x, cell.right(), cell.bottom() - 1.0f, p.border);
 
+            char idx_buf[8]{};
+            std::snprintf(idx_buf, sizeof(idx_buf), "P%u", static_cast<unsigned>(s.param_id + 1u));
+
+            // Clean architectural hatched blank bay for unpopulated formula variable slots
+            if (dim_unused) {
+                c.draw_hatch_rect({cell.x + 6.0f, cell.y + 6.0f, cell.w - 12.0f, cell.h - 12.0f},
+                                  10.0f, p.border.with_alpha(65));
+                c.draw_text(cell.x + 14.0f, cell.cy() - 3.0f, idx_buf, 6.0f,
+                            p.text_dim.with_alpha(110), CadCanvas::Align::Left, 0.95f);
+                c.draw_text(cell.cx(), cell.cy() - 3.0f, "OPEN BAY", 5.8f,
+                            p.text_dim.with_alpha(115), CadCanvas::Align::Center, 0.95f);
+                continue;
+            }
+
             const double val = get_param(s.param_id);
-            const float norm = std::clamp(static_cast<float>((val - s.min_val) / std::max(1e-9, s.max_val - s.min_val)), 0.0f, 1.0f);
+            const float norm  = std::clamp(static_cast<float>((val - s.min_val) / std::max(1e-9, s.max_val - s.min_val)), 0.0f, 1.0f);
             const float def_n = std::clamp(static_cast<float>((s.def_val - s.min_val) / std::max(1e-9, s.max_val - s.min_val)), 0.0f, 1.0f);
 
-            char idx_buf[8]{};
-            std::snprintf(idx_buf, sizeof(idx_buf), "P%u", static_cast<unsigned>(i + 1));
-            c.draw_text(cell.x + 14.0f, cell.y + 8.5f, idx_buf, 6.6f, is_drag ? p.accent : p.text_dim, CadCanvas::Align::Left, 1.0f);
-            const float lbl_x = cell.x + ((i >= 9) ? 39.0f : 33.0f);
-            c.draw_text(lbl_x, cell.y + 8.0f, s.label, 7.2f, is_drag ? p.text_pri : p.text_sec, CadCanvas::Align::Left, 1.05f);
-
             char val_txt[48]{};
-            if (m_cb.format_param) {
-                m_cb.format_param(s.param_id, val, val_txt, sizeof(val_txt));
-            }
-            c.draw_text(cell.right() - 14.0f, cell.y + 7.5f, val_txt, 9.2f, p.text_pri, CadCanvas::Align::Right, 1.25f);
+            if (m_cb.format_param) m_cb.format_param(s.param_id, val, val_txt, sizeof(val_txt));
 
-            const Rect tr = slider_track_rect(cell);
-            for (int tk = 0; tk <= 10; ++tk) {
-                const float tx = tr.x + (static_cast<float>(tk) / 10.0f) * tr.w;
-                const bool major = (tk == 0 || tk == 5 || tk == 10);
-                c.draw_vline(tx, tr.y - (major ? 4.0f : 2.5f), tr.y - 0.5f, major ? p.border_hi : p.border);
-            }
+            const ControlKind kind = resolve_control_kind(i);
+            const bool hot = is_drag || is_hi;
 
-            c.fill_rect(tr.x, tr.y, tr.w, 2.0f, p.track_bg);
-            const float def_x = tr.x + def_n * tr.w;
-            c.draw_vline(def_x, tr.y + 3.0f, tr.y + 6.5f, p.text_dim);
+            if (kind == ControlKind::PrecisionDial) {
+                // ============================================================
+                // BRAUN ATELIER / R&S 270-DEG MACHINED PRECISION ROTARY DIAL
+                // ============================================================
+                constexpr float kPi = 3.14159265359f;
+                constexpr float kMinA = 0.75f * kPi;   // 7:30 o'clock (135 deg)
+                constexpr float kSweep = 1.50f * kPi;  // 270 deg sweep -> 4:30 o'clock
+                const float dial_r = std::clamp(cell.h * 0.35f, 13.5f, 17.5f);
+                const float dcx = cell.x + dial_r + 14.0f;
+                const float dcy = cell.y + cell.h * 0.52f;
+                const float cap_r = dial_r * 0.67f;
 
-            const float pos_x = tr.x + norm * tr.w;
-            const Color fill_c = is_drag ? p.accent : p.text_pri.with_alpha(190);
-            if (s.bipolar) {
-                const float mid_x = tr.x + 0.5f * tr.w;
-                c.fill_rect(std::min(mid_x, pos_x), tr.y, std::abs(pos_x - mid_x), 2.0f, fill_c);
+                // 17 calibrated radial vernier ticks around the outer crown
+                for (int tk = 0; tk <= 16; ++tk) {
+                    const float tu = static_cast<float>(tk) / 16.0f;
+                    const float ang = kMinA + tu * kSweep;
+                    const bool major = (tk % 4) == 0;
+                    const float r0 = dial_r - 0.6f;
+                    const float r1 = dial_r + (major ? 2.5f : 1.3f);
+                    c.draw_line_aa(dcx + std::cos(ang) * r0, dcy + std::sin(ang) * r0,
+                                   dcx + std::cos(ang) * r1, dcy + std::sin(ang) * r1,
+                                   major ? 0.48f : 0.34f, major ? p.border_hi : p.border);
+                }
+
+                // Background recessed arc + live value sweep arc
+                const float arc_r = dial_r - 2.2f;
+                c.draw_arc_aa(dcx, dcy, arc_r, kMinA, kMinA + kSweep, 0.92f, p.track_bg);
+                const float val_a = kMinA + norm * kSweep;
+                const Color arc_c = hot ? p.accent : p.text_pri.with_alpha(205);
+                if (s.bipolar) {
+                    const float mid_a = kMinA + 0.5f * kSweep;
+                    if (std::abs(val_a - mid_a) > 0.02f) {
+                        c.draw_arc_aa(dcx, dcy, arc_r, std::min(mid_a, val_a), std::max(mid_a, val_a), 1.12f, arc_c);
+                    }
+                } else if (norm > 0.008f) {
+                    c.draw_arc_aa(dcx, dcy, arc_r, kMinA, val_a, 1.12f, arc_c);
+                }
+
+                // Default calibration reference pip on rim
+                const float def_a = kMinA + def_n * kSweep;
+                c.fill_circle_aa(dcx + std::cos(def_a) * (dial_r + 3.2f),
+                                 dcy + std::sin(def_a) * (dial_r + 3.2f), 0.95f, p.text_dim);
+
+                // Machined anodized knob body + fine concentric lathe bevel
+                c.fill_circle_aa(dcx, dcy, cap_r, is_hov || is_drag ? p.panel : p.bg);
+                c.draw_circle_aa(dcx, dcy, cap_r, 0.58f, hot ? p.accent : (is_hov ? p.text_sec : p.border_hi));
+                c.draw_circle_aa(dcx, dcy, cap_r * 0.62f, 0.32f, p.border.with_alpha(120));
+
+                // Razor-sharp Dieter Rams indicator needle
+                const float nx0 = dcx + std::cos(val_a) * (cap_r * 0.24f);
+                const float ny0 = dcy + std::sin(val_a) * (cap_r * 0.24f);
+                const float nx1 = dcx + std::cos(val_a) * (cap_r * 0.92f);
+                const float ny1 = dcy + std::sin(val_a) * (cap_r * 0.92f);
+                c.draw_line_aa(nx0, ny0, nx1, ny1, 0.92f, hot ? p.accent : p.text_pri);
+
+                // Right-aligned technical readout block (Index + Label / Value + micro-gauge)
+                const float tx = dcx + dial_r + 12.0f;
+                const float tw = std::max(40.0f, cell.right() - 12.0f - tx);
+                c.draw_text(tx, cell.y + 8.5f, idx_buf, 6.0f,
+                            hot ? p.accent : p.text_dim, CadCanvas::Align::Left, 1.0f);
+                const float lx = tx + ((i >= 9) ? 24.0f : 19.0f);
+                c.draw_text(lx, cell.y + 8.0f, eff_lbl, 6.8f,
+                            hot ? p.text_pri : p.text_sec, CadCanvas::Align::Left, 1.05f);
+                c.draw_text(tx, cell.y + cell.h * 0.46f, val_txt, 9.2f,
+                            p.text_pri, CadCanvas::Align::Left, 1.25f);
+
+                // Subtle 1.5px bottom scan-bar under numerical value
+                const float by = cell.bottom() - 8.5f;
+                c.fill_rect(tx, by, tw, 1.5f, p.track_bg);
+                if (s.bipolar) {
+                    const float mx = tx + tw * 0.5f;
+                    const float vx = tx + tw * norm;
+                    c.fill_rect(std::min(mx, vx), by, std::abs(vx - mx), 1.5f, hot ? p.accent : p.accent2);
+                } else {
+                    c.fill_rect(tx, by, tw * norm, 1.5f, hot ? p.accent : p.accent2);
+                }
+            } else if (kind == ControlKind::VerticalFader) {
+                // ============================================================
+                // CONSOLE CHANNEL-STRIP VERTICAL ATTENUATOR
+                // ============================================================
+                const Rect vt = vertical_track_rect(cell);
+                c.draw_text(cell.x + 14.0f, cell.y + 9.0f, idx_buf, 6.4f,
+                            hot ? p.accent : p.text_dim, CadCanvas::Align::Left, 1.0f);
+                const float lbl_x = cell.x + ((i >= 9) ? 38.0f : 32.0f);
+                c.draw_text(lbl_x, cell.y + 8.5f, eff_lbl, 7.0f,
+                            hot ? p.text_pri : p.text_sec, CadCanvas::Align::Left, 1.05f);
+                c.draw_text(cell.x + 14.0f, cell.y + cell.h * 0.50f, val_txt, 9.4f,
+                            p.text_pri, CadCanvas::Align::Left, 1.25f);
+
+                // Calibrated horizontal ladder ticks beside rail
+                for (int tk = 0; tk <= 6; ++tk) {
+                    const float ty = vt.y + (static_cast<float>(tk) / 6.0f) * vt.h;
+                    const bool maj = (tk == 0 || tk == 3 || tk == 6);
+                    c.draw_hline(vt.x - (maj ? 7.0f : 4.5f), vt.x - 1.5f, ty, maj ? p.border_hi : p.border);
+                    c.draw_hline(vt.right() + 1.5f, vt.right() + (maj ? 7.0f : 4.5f), ty, maj ? p.border_hi : p.border);
+                }
+                c.fill_rect(vt.x + 1.0f, vt.y, 2.0f, vt.h, p.track_bg);
+                const float pos_y = vt.y + (1.0f - norm) * vt.h;
+                const Color fill_c = hot ? p.accent : p.text_pri.with_alpha(190);
+                if (s.bipolar) {
+                    const float mid_y = vt.y + 0.5f * vt.h;
+                    c.fill_rect(vt.x + 1.0f, std::min(mid_y, pos_y), 2.0f, std::abs(pos_y - mid_y), fill_c);
+                } else {
+                    c.fill_rect(vt.x + 1.0f, pos_y, 2.0f, vt.bottom() - pos_y, fill_c);
+                }
+                // Machined horizontal console fader cap
+                c.fill_rect(vt.cx() - 8.0f, std::round(pos_y) - 2.5f, 16.0f, 5.0f, hot ? p.accent : p.text_pri);
+                c.draw_hline(vt.cx() - 6.0f, vt.cx() + 6.0f, std::round(pos_y), hot ? p.inv_fg : p.bg);
+            } else if (kind == ControlKind::SteppedSwitch && s.step_count > 1) {
+                // ============================================================
+                // DETENTED HARDWARE STEPPED SWITCH
+                // ============================================================
+                c.draw_text(cell.x + 14.0f, cell.y + 8.5f, idx_buf, 6.4f,
+                            hot ? p.accent : p.text_dim, CadCanvas::Align::Left, 1.0f);
+                const float lbl_x = cell.x + ((i >= 9) ? 38.0f : 32.0f);
+                c.draw_text(lbl_x, cell.y + 8.0f, eff_lbl, 7.0f,
+                            hot ? p.text_pri : p.text_sec, CadCanvas::Align::Left, 1.05f);
+                c.draw_text(cell.right() - 14.0f, cell.y + 7.5f, val_txt, 8.8f,
+                            p.text_pri, CadCanvas::Align::Right, 1.2f);
+                const Rect tr = slider_track_rect(cell);
+                const int steps = std::clamp(s.step_count, 2, 8);
+                const int cur_step = std::clamp(static_cast<int>(std::lround(norm * static_cast<float>(steps - 1))), 0, steps - 1);
+                const float sw = tr.w / static_cast<float>(steps);
+                for (int st = 0; st < steps; ++st) {
+                    const Rect sr{tr.x + st * sw + 1.0f, tr.y - 5.0f, sw - 2.0f, 11.0f};
+                    const bool on = (st == cur_step);
+                    c.fill_rect(sr.x, sr.y, sr.w, sr.h, on ? (hot ? p.accent : p.inv_bg) : p.track_bg);
+                    c.stroke_rect_sharp(sr, on ? (hot ? p.accent : p.border_hi) : p.border);
+                }
             } else {
-                c.fill_rect(tr.x, tr.y, tr.w * norm, 2.0f, fill_c);
-            }
+                // ============================================================
+                // CLASSIC VERNIER CALIPER ATTENUATOR RAIL
+                // ============================================================
+                c.draw_text(cell.x + 14.0f, cell.y + 8.5f, idx_buf, 6.6f,
+                            hot ? p.accent : p.text_dim, CadCanvas::Align::Left, 1.0f);
+                const float lbl_x = cell.x + ((i >= 9) ? 39.0f : 33.0f);
+                c.draw_text(lbl_x, cell.y + 8.0f, eff_lbl, 7.2f,
+                            hot ? p.text_pri : p.text_sec, CadCanvas::Align::Left, 1.05f);
+                c.draw_text(cell.right() - 14.0f, cell.y + 7.5f, val_txt, 9.2f,
+                            p.text_pri, CadCanvas::Align::Right, 1.25f);
 
-            c.fill_rect(std::round(pos_x) - 1.0f, tr.y - 5.0f, 3.0f, 11.0f, is_drag ? p.accent : p.text_pri);
-            c.fill_rect(std::round(pos_x), tr.y - 4.0f, 1.0f, 9.0f, is_drag ? p.inv_fg : p.bg);
+                const Rect tr = slider_track_rect(cell);
+                for (int tk = 0; tk <= 10; ++tk) {
+                    const float tx = tr.x + (static_cast<float>(tk) / 10.0f) * tr.w;
+                    const bool major = (tk == 0 || tk == 5 || tk == 10);
+                    c.draw_vline(tx, tr.y - (major ? 4.0f : 2.5f), tr.y - 0.5f, major ? p.border_hi : p.border);
+                }
+
+                c.fill_rect(tr.x, tr.y, tr.w, 2.0f, p.track_bg);
+                const float def_x = tr.x + def_n * tr.w;
+                c.draw_vline(def_x, tr.y + 3.0f, tr.y + 6.5f, p.text_dim);
+
+                const float pos_x = tr.x + norm * tr.w;
+                const Color fill_c = hot ? p.accent : p.text_pri.with_alpha(190);
+                if (s.bipolar) {
+                    const float mid_x = tr.x + 0.5f * tr.w;
+                    c.fill_rect(std::min(mid_x, pos_x), tr.y, std::abs(pos_x - mid_x), 2.0f, fill_c);
+                } else {
+                    c.fill_rect(tr.x, tr.y, tr.w * norm, 2.0f, fill_c);
+                }
+
+                c.fill_rect(std::round(pos_x) - 1.0f, tr.y - 5.0f, 3.0f, 11.0f, hot ? p.accent : p.text_pri);
+                c.fill_rect(std::round(pos_x), tr.y - 4.0f, 1.0f, 9.0f, hot ? p.inv_fg : p.bg);
+            }
         }
     }
 
@@ -1150,24 +1533,65 @@ private:
         constexpr float kRowH = 22.0f;
 
         // Crisp architectural dropdown overlay with dark drop shadow frame
-        c.fill_rect(mr.x + 3.0f, mr.y + 3.0f, mr.w, mr.h, Color::hex(0x000000, 90));
+        c.fill_rect(mr.x + 3.0f, mr.y + 3.0f, mr.w, mr.h, Color::hex(0x000000, 95));
         c.fill_rect(mr.x, mr.y, mr.w, mr.h, p.panel);
 
-        // Row 0: [+ SAVE CURRENT AS USER PRESET]
-        const Rect save_r{mr.x + 1.0f, mr.y + 1.0f, mr.w - 2.0f, kRowH};
+        const auto tabs = preset_category_tabs();
+        const bool has_tabs = !tabs.empty();
+        const auto filtered = filtered_preset_indices();
+        const int total = static_cast<int>(filtered.size());
+        const int max_vis = preset_menu_max_visible();
+        const int vis = std::min(std::max(1, total), max_vis);
+        const bool has_sb = (total > max_vis);
+        const float sb_w = has_sb ? 12.0f : 0.0f;
+
+        float cur_y = mr.y + 1.0f;
+
+        // Optional Row 0: Archival Category Filter Tab Strip (ALL | CORE | SUB | FM | PHYS | CLUB | USER)
+        if (has_tabs) {
+            const float tw = (mr.w - 2.0f) / static_cast<float>(tabs.size());
+            for (size_t ti = 0; ti < tabs.size(); ++ti) {
+                const Rect tr{mr.x + 1.0f + static_cast<float>(ti) * tw, cur_y, tw, kRowH};
+                const bool is_all = (tabs[ti] == "ALL");
+                const bool active = is_all ? (m_preset_cat_filter.empty() || m_preset_cat_filter == "ALL")
+                                           : (m_preset_cat_filter == tabs[ti]);
+                const bool hov = tr.contains(m_hover_x, m_hover_y);
+                c.fill_rect(tr.x, tr.y, tr.w, tr.h, active ? p.inv_bg : (hov ? p.panel_hov : p.bg));
+                if (active) c.fill_rect(tr.x, tr.y, tr.w, 2.0f, p.accent);
+                if (ti > 0) c.draw_vline(tr.x, tr.y, tr.bottom(), p.border);
+                c.draw_text(tr.cx(), tr.y + 7.5f, tabs[ti].c_str(), 5.8f,
+                            active ? p.inv_fg : (hov ? p.text_pri : p.text_sec),
+                            CadCanvas::Align::Center, active ? 1.15f : 1.0f);
+            }
+            cur_y += kRowH;
+            c.draw_hline(mr.x, mr.right(), cur_y, p.border_hi);
+        }
+
+        // Action Row: [+ SAVE CURRENT AS USER PRESET] + live scroll range badge
+        const Rect save_r{mr.x + 1.0f, cur_y, mr.w - 2.0f, kRowH};
         const bool save_hov = save_r.contains(m_hover_x, m_hover_y);
         c.fill_rect(save_r.x, save_r.y, save_r.w, save_r.h, save_hov ? p.accent : p.bg);
-        c.draw_text(save_r.x + 10.0f, save_r.y + 7.5f, "+ SAVE CURRENT AS USER PRESET", 6.4f,
-                    save_hov ? Color::hex(0xF6F7F9) : p.accent, CadCanvas::Align::Left, 1.15f);
-        c.draw_hline(mr.x, mr.right(), save_r.bottom(), p.border_hi);
+        c.draw_text(save_r.x + 10.0f, save_r.y + 7.5f, "+ SAVE CURRENT AS USER PRESET", 6.1f,
+                    save_hov ? Color::hex(0xF6F7F9) : p.accent, CadCanvas::Align::Left, 1.1f);
+        if (total > 0) {
+            char cnt_buf[32]{};
+            const int lo = std::min(total, m_preset_scroll + 1);
+            const int hi = std::min(total, m_preset_scroll + vis);
+            std::snprintf(cnt_buf, sizeof(cnt_buf), has_sb ? "%d-%d / %d  (WHEEL)" : "%d PRESETS", lo, hi, total);
+            c.draw_text(save_r.right() - 10.0f, save_r.y + 7.5f, cnt_buf, 5.5f,
+                        save_hov ? Color::hex(0xF6F7F9) : p.text_dim, CadCanvas::Align::Right, 0.95f);
+        }
+        cur_y += kRowH;
+        c.draw_hline(mr.x, mr.right(), cur_y, p.border_hi);
 
         const int n_fac = static_cast<int>(m_spec.presets.size());
-        const int total = total_preset_count();
-        const int vis = std::min(std::max(1, total), preset_menu_max_visible());
+        const float list_top = cur_y;
+        const float row_w = mr.w - 2.0f - sb_w;
         for (int r = 0; r < vis; ++r) {
-            const int idx = m_preset_scroll + r;
-            if (idx >= total) break;
-            const Rect rr{mr.x + 1.0f, save_r.bottom() + r * kRowH, mr.w - 2.0f, kRowH};
+            const int fidx = m_preset_scroll + r;
+            if (fidx >= total) break;
+            const int idx = filtered[static_cast<size_t>(fidx)];
+            const Rect rr{mr.x + 1.0f, list_top + r * kRowH, row_w, kRowH};
             const bool is_sel = (idx == m_preset_idx);
             const bool is_hov = rr.contains(m_hover_x, m_hover_y);
             const bool is_user = (idx >= n_fac);
@@ -1178,16 +1602,31 @@ private:
             } else if (is_hov) {
                 c.fill_rect(rr.x, rr.y, rr.w, rr.h, p.panel_hov);
             }
-            char line[64]{};
-            if (!is_user) {
-                std::snprintf(line, sizeof(line), "%02d  %s", idx + 1, m_spec.presets[static_cast<size_t>(idx)].name);
+
+            if (has_tabs) {
+                const std::string cat = preset_category_short(idx);
+                const std::string title = preset_display_title(idx);
+                // Crisp aligned category tag pill
+                const Rect tag_r{rr.x + 8.0f, rr.y + 4.0f, 52.0f, kRowH - 8.0f};
+                c.fill_rect(tag_r.x, tag_r.y, tag_r.w, tag_r.h,
+                            is_sel ? p.accent : p.stage_bg);
+                c.draw_text(tag_r.cx(), rr.y + 7.5f, cat.empty() ? "CORE" : cat.c_str(), 5.4f,
+                            is_sel ? Color::hex(0xF6F7F9) : p.accent2, CadCanvas::Align::Center, 1.05f);
+                c.draw_text(tag_r.right() + 10.0f, rr.y + 7.5f, title.c_str(), 6.3f,
+                            is_sel ? p.inv_fg : (is_hov ? p.text_pri : p.text_sec),
+                            CadCanvas::Align::Left, is_sel ? 1.15f : 1.0f);
             } else {
-                const int ui = idx - n_fac;
-                std::snprintf(line, sizeof(line), "U%d  %s", ui + 1, m_user_presets[static_cast<size_t>(ui)].name.c_str());
+                char line[64]{};
+                if (!is_user) {
+                    std::snprintf(line, sizeof(line), "%02d  %s", idx + 1, m_spec.presets[static_cast<size_t>(idx)].name.c_str());
+                } else {
+                    const int ui = idx - n_fac;
+                    std::snprintf(line, sizeof(line), "U%d  %s", ui + 1, m_user_presets[static_cast<size_t>(ui)].name.c_str());
+                }
+                c.draw_text(rr.x + 10.0f, rr.y + 7.5f, line, 6.4f,
+                            is_sel ? p.inv_fg : (is_hov ? p.text_pri : p.text_sec),
+                            CadCanvas::Align::Left, is_sel ? 1.15f : 1.0f);
             }
-            c.draw_text(rr.x + 10.0f, rr.y + 7.5f, line, 6.6f,
-                        is_sel ? p.inv_fg : (is_hov ? p.text_pri : p.text_sec),
-                        CadCanvas::Align::Left, is_sel ? 1.15f : 1.0f);
 
             if (is_user) {
                 const Rect del_r{rr.right() - 22.0f, rr.y, 22.0f, rr.h};
@@ -1197,6 +1636,18 @@ private:
                             CadCanvas::Align::Center, 1.1f);
             }
             if (r + 1 < vis) c.draw_hline(rr.x, rr.right(), rr.bottom() - 1.0f, p.border.with_alpha(120));
+        }
+
+        // Visible CAD Scrollbar track & thumb on right edge when list exceeds visible height!
+        if (has_sb) {
+            const float sb_h = static_cast<float>(vis) * kRowH;
+            const Rect sb_r{mr.right() - sb_w - 1.0f, list_top, sb_w, sb_h};
+            c.fill_rect(sb_r.x, sb_r.y, sb_r.w, sb_r.h, p.stage_bg);
+            c.draw_vline(sb_r.x, sb_r.y, sb_r.bottom(), p.border);
+            const float thumb_h = std::max(24.0f, sb_h * (static_cast<float>(vis) / static_cast<float>(total)));
+            const float max_scroll = static_cast<float>(std::max(1, total - max_vis));
+            const float thumb_y = sb_r.y + (sb_h - thumb_h) * (static_cast<float>(m_preset_scroll) / max_scroll);
+            c.fill_rect(sb_r.x + 2.0f, thumb_y + 1.0f, sb_w - 4.0f, thumb_h - 2.0f, p.accent);
         }
 
         c.stroke_rect_sharp(mr, p.border_hi);
@@ -1305,6 +1756,7 @@ private:
     bool m_preset_modified{false};
     bool m_preset_menu_open{false};
     int m_preset_scroll{0};
+    std::string m_preset_cat_filter;
     std::vector<UserPresetEntry> m_user_presets;
     int m_active_slot{0};
     std::vector<double> m_slot_a;
