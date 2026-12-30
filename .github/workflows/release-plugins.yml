@@ -313,8 +313,9 @@ jobs:
             fi
           done
           # Hard guardrail: Paid plugins (ZERFALL, ODE COMP, KOERPER) must NEVER enter public-release
-          if ls public-release/*ZERFALL* public-release/*ODE-COMP* public-release/*KOERPER* 2>/dev/null; then
-            echo "ERROR: Paid plugin leaked into public-release!" >&2
+          leaks=(public-release/*ZERFALL* public-release/*ODE-COMP* public-release/*KOERPER*)
+          if [ ${#leaks[@]} -gt 0 ]; then
+            echo "ERROR: Paid plugin leaked into public-release: ${leaks[*]}" >&2
             exit 1
           fi
           gh release create "$TAG" public-release/*.zip \
@@ -352,13 +353,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          shopt -s nullglob
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
           mkdir -p mac-public
           for slug in Aethel-FORMEL Aethel-FORMEL-FX Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM; do
             cp "mac-artifacts/${slug}-macOS-Universal.zip" mac-public/
           done
-          if ls mac-public/*ZERFALL* mac-public/*ODE-COMP* mac-public/*KOERPER* 2>/dev/null; then
-            echo "ERROR: Paid plugin leaked into mac-public!" >&2
+          leaks=(mac-public/*ZERFALL* mac-public/*ODE-COMP* mac-public/*KOERPER*)
+          if [ ${#leaks[@]} -gt 0 ]; then
+            echo "ERROR: Paid plugin leaked into mac-public: ${leaks[*]}" >&2
             exit 1
           fi
           gh release upload "$TAG" mac-public/*.zip --repo "${{ github.repository }}" --clobber
