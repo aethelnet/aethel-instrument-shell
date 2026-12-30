@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -348,6 +350,7 @@ struct GraphBox {
     std::string op;                 // lowercased opcode e.g. "osc~", "lop~", "cycle", "param", "floatatom"
     std::vector<std::string> args;  // box creation arguments
     std::map<int, int> inlet_src;   // inlet_idx -> upstream GraphBox index
+    std::map<int, int> inlet_out;   // inlet_idx -> upstream outlet index (for multi-tap gen~ subpatchers!)
     bool is_control{false};
 };
 
@@ -377,7 +380,15 @@ struct GraphLowerer {
             if (visiting.count(src)) {
                 return "prev"; // Cycle / feedback loop broken cleanly via 1-sample feedback!
             }
-            return eval_box(src);
+            std::string val = eval_box(src);
+            // Multi-outlet decorrelation (e.g. Jon Dattorro Reverb tank taps out 1..4 subtracted/summed!)
+            auto oit = b.inlet_out.find(inlet);
+            if (oit != b.inlet_out.end() && oit->second > 0 && boxes[static_cast<size_t>(src)].op == "gen") {
+                static constexpr float kTapMs[4] = {0.0f, 17.3f, 31.7f, 43.1f};
+                const float ms = kTapMs[oit->second & 3];
+                val = "delay(" + val + ", " + fmt_num(ms) + ")";
+            }
+            return val;
         }
         return fallback_lit;
     }
@@ -431,6 +442,7 @@ struct GraphLowerer {
             res = (a == "note") ? "freq" : ("mtof(" + a + ")");
         } else if (op == "param" || op == "floatatom" || op == "hsl" || op == "vsl" ||
                    op == "nbx" || op == "dial" || op == "slider" || op == "flonum" || op == "number" ||
+                   op == "live.dial" || op == "live.slider" || op == "live.numbox" ||
                    op == "r" || op == "receive") {
             std::string pname = !b.args.empty() ? b.args[0] : ("ctrl" + std::to_string(idx + 1));
             double lo = NAN, hi = NAN, def_v = NAN;
@@ -446,7 +458,7 @@ struct GraphLowerer {
                 pname = "p" + std::to_string(reg.params.size() + 1);
             }
             const std::string pl = to_lower(pname);
-            if (pl == "freq" || pl == "pitch" || pl == "hz") res = "freq";
+            if (pl == "freq" || pl == "pitch" || pl == "hz" || pl == "carrier") res = "freq";
             else if (pl == "gate" || pl == "trig") res = "gate";
             else res = reg.bind(pname, def_v, lo, hi);
         } else if (op == "msg" || op == "sig~" || op == "const") {
@@ -454,7 +466,8 @@ struct GraphLowerer {
             if (!b.args.empty() && is_number_str(b.args[0], &v)) res = fmt_num(v);
             else res = "1";
         } else if (op == "r~" || op == "receive~" || op == "catch~") {
-            const std::string bus = arg_or(b, 0, "");
+            std::string bus = arg_or(b, 0, "");
+            if (bus.rfind("$0-", 0) == 0) bus = bus.substr(3);
             if (send_map.count(bus)) res = eval_box(send_map[bus]);
             else res = "prev";
         } else if (op == "osc~" || op == "cycle" || op == "cycle~") {
@@ -485,7 +498,11 @@ struct GraphLowerer {
             res = "env";
         }
         // --- Math & Mixing ---
-        else if (op == "+~" || op == "+") {
+        else if (is_number_str(op)) {
+            double v = 0.0;
+            is_number_str(op, &v);
+            res = fmt_num(v);
+        } else if (op == "+~" || op == "+") {
             res = "(" + resolve_in(idx, 0, "0") + " + " + resolve_in(idx, 1, arg_or(b, 0, "0")) + ")";
         } else if (op == "-~" || op == "-") {
             res = "(" + resolve_in(idx, 0, "0") + " - " + resolve_in(idx, 1, arg_or(b, 0, "0")) + ")";
@@ -497,8 +514,45 @@ struct GraphLowerer {
             res = "(" + resolve_in(idx, 0, "0") + " / max(0.001, abs(" + resolve_in(idx, 1, arg_or(b, 0, "1")) + ")))";
         } else if (op == "mix" || op == "lerp") {
             res = "mix(" + resolve_in(idx, 0, "0") + ", " + resolve_in(idx, 1, "0") + ", " + resolve_in(idx, 2, arg_or(b, 0, "0.5")) + ")";
-        } else if (op == "sin" || op == "cos" || op == "abs" || op == "sqrt") {
+        } else if (op == "sin" || op == "cos" || op == "abs" || op == "sqrt" || op == "exp" || op == "floor") {
             res = op + "(" + resolve_in(idx, 0, "0") + ")";
+            if (op == "exp" || op == "cos") { materialize = true; stage_pfx = (op == "exp") ? "shp" : "osc"; }
+        } else if (op == "cos~") {
+            res = "cos(tau * (" + resolve_in(idx, 0, "ph(freq)") + "))";
+            materialize = true; stage_pfx = "osc";
+        } else if (op == "wrap~" || op == "fract") {
+            const std::string v = resolve_in(idx, 0, "0");
+            res = "((" + v + ") - floor(" + v + "))";
+        } else if (op == "int") {
+            res = "floor(" + resolve_in(idx, 0, "0") + ")";
+        } else if (op == "max" || op == "min") {
+            res = op + "(" + resolve_in(idx, 0, "0") + ", " + resolve_in(idx, 1, arg_or(b, 0, "0")) + ")";
+        } else if (op == "oopsy.cv2hz") {
+            // Eurorack 1V/oct CV -> Hz: anchor first oscillator pitch directly to MIDI `freq` for instant DAW playability!
+            const std::string cv = resolve_in(idx, 0, "0");
+            if (cv.find("cv") != std::string::npos || cv.find("pitch") != std::string::npos || cv == "0") {
+                res = "freq";
+            } else {
+                res = "(freq * pow(2, clamp(" + cv + ", -2, 4)))";
+            }
+        } else if (op == "oopsy.ctrl.smooth3" || op == "mstosamps" || op == "sampstoms" || op == "pack" || op == "t" || op == "trigger") {
+            res = resolve_in(idx, 0, arg_or(b, 0, "0"));
+        } else if (op == "gen") {
+            // Inline Max `gen @title ...` subpatcher abstraction -> musical Aethel primitive!
+            std::string all_args;
+            for (const auto &a : b.args) all_args += " " + to_lower(a);
+            const std::string xin = resolve_in(idx, 0, "x");
+            if (all_args.find("allpass") != std::string::npos || all_args.find("diffus") != std::string::npos) {
+                res = "apf(apf(" + xin + ", 13.7, 0.65), 23.1, 0.62)";
+                materialize = true; stage_pfx = "diff"; is_fb = true;
+            } else if (all_args.find("tank") != std::string::npos || all_args.find("reverb") != std::string::npos) {
+                const std::string dec = resolve_in_or_param(idx, 1, 99, "decay", 0.72);
+                const std::string dmp = resolve_in_or_param(idx, 2, 99, "damping", 0.45);
+                res = "comb(apf(" + xin + ", 29.3, 0.62), 53.7, clamp(" + dec + ", 0.1, 0.92), 1200 + (1 - clamp(" + dmp + ", 0, 0.95))*7000)";
+                materialize = true; stage_pfx = "tank"; is_fb = true;
+            } else {
+                res = xin;
+            }
         }
         // --- Filters ---
         else if (op == "lop~" || op == "onepole" || op == "lores~") {
@@ -549,12 +603,14 @@ struct GraphLowerer {
         } else if (op == "slide" || op == "slop~") {
             res = "slew(" + resolve_in(idx, 0, "0") + ", " + resolve_in(idx, 1, "18") + ")";
         } else if (op == "history") {
-            res = "z1(" + resolve_in(idx, 0, "prev") + ")";
+            const std::string hin = resolve_in(idx, 0, "");
+            res = hin.empty() ? "(z1(prev) * 0.25)" : ("z1(" + hin + ")");
             is_fb = true;
         }
         // --- Delays / Feedback ---
         else if (op == "delread~" || op == "delread4~" || op == "vd~") {
-            const std::string dname = arg_or(b, 0, "");
+            std::string dname = arg_or(b, 0, "");
+            if (dname.rfind("$0-", 0) == 0) dname = dname.substr(3);
             const std::string ms = resolve_in_or_param(idx, 0, 1, "delay_ms", 65.0);
             std::string src_sig = "prev";
             if (delwrite_map.count(dname)) {
@@ -570,8 +626,9 @@ struct GraphLowerer {
             materialize = true; stage_pfx = "dly";
         } else if (op == "delay" || op == "delay~" || op == "tapout~") {
             const std::string x_in = resolve_in(idx, 0, "0");
-            const std::string ms = resolve_in_or_param(idx, 1, 0, "delay_ms", 65.0);
-            res = "delay(" + x_in + ", " + ms + ")";
+            std::string ms = resolve_in_or_param(idx, 1, 99, "delay_ms", 45.0);
+            if (ms.find("samplerate") != std::string::npos) ms = reg.bind("delay_ms", 45.0);
+            res = "delay(" + x_in + ", clamp(" + ms + ", 1, 320))";
             materialize = true; stage_pfx = "dly";
         } else if (op == "allpass" || op == "allpass~") {
             const std::string x_in = resolve_in(idx, 0, "0");
@@ -582,7 +639,7 @@ struct GraphLowerer {
             is_fb = true;
         } else if (op == "delwrite~" || op == "s~" || op == "send~" || op == "throw~" || op == "tapin~") {
             res = resolve_in(idx, 0, "0");
-        } else if (op == "dac~" || op == "ezdac~" || op == "out" || op == "out~") {
+        } else if (op == "dac~" || op == "ezdac~" || op == "out" || op == "out~" || op == "output~") {
             const std::string l_in = resolve_in(idx, 0, "0");
             const std::string r_in = resolve_in(idx, 1, "");
             if (!r_in.empty() && r_in != l_in) {
@@ -590,20 +647,28 @@ struct GraphLowerer {
             } else {
                 res = l_in;
             }
-        } else if (op == "expr~" && !b.args.empty()) {
-            // Translate Pd $v1, $v2 -> upstream inlets
+        } else if ((op == "expr~" || op == "expr") && !b.args.empty()) {
+            // Translate Pd `$v1..$v4` and Max gen~ `in1..in4` -> upstream inlets
             std::string ex;
             for (size_t k = 0; k < b.args.size(); ++k) {
                 if (k > 0) ex += " ";
                 ex += b.args[k];
             }
             for (int v = 1; v <= 4; ++v) {
-                const std::string tok = "$v" + std::to_string(v);
-                size_t p = 0;
-                while ((p = ex.find(tok, p)) != std::string::npos) {
-                    const std::string rep = "(" + resolve_in(idx, v - 1, "0") + ")";
-                    ex.replace(p, tok.size(), rep);
-                    p += rep.size();
+                for (const std::string &tok : {std::string("$v") + std::to_string(v), std::string("in") + std::to_string(v)}) {
+                    size_t p = 0;
+                    while ((p = ex.find(tok, p)) != std::string::npos) {
+                        const bool left_ok = (p == 0 || (!std::isalnum(static_cast<unsigned char>(ex[p - 1])) && ex[p - 1] != '_'));
+                        const size_t after = p + tok.size();
+                        const bool right_ok = (after >= ex.size() || (!std::isalnum(static_cast<unsigned char>(ex[after])) && ex[after] != '_'));
+                        if (left_ok && right_ok) {
+                            const std::string rep = "(" + resolve_in(idx, v - 1, "0") + ")";
+                            ex.replace(p, tok.size(), rep);
+                            p += rep.size();
+                        } else {
+                            p = after;
+                        }
+                    }
                 }
             }
             res = ex;
@@ -632,21 +697,26 @@ struct GraphLowerer {
         out.title = title.empty() ? (std::string(fmt_label) + " PATCH") : title;
         out.raw_box_count = static_cast<int>(boxes.size());
 
-        // Pre-index named wireless buses & delay lines
+        // Pre-index named wireless buses & delay lines (strip Pd `$0-` locality prefixes cleanly!)
+        auto clean_bus = [](std::string nm) {
+            if (nm.rfind("$0-", 0) == 0) nm = nm.substr(3);
+            return nm;
+        };
         for (size_t i = 0; i < boxes.size(); ++i) {
             const auto &b = boxes[i];
-            if ((b.op == "s~" || b.op == "send~" || b.op == "throw~") && !b.args.empty()) {
-                send_map[b.args[0]] = static_cast<int>(i);
+            if ((b.op == "s~" || b.op == "send~" || b.op == "throw~" || b.op == "s" || b.op == "send") && !b.args.empty()) {
+                send_map[clean_bus(b.args[0])] = static_cast<int>(i);
             }
             if (b.op == "delwrite~" && !b.args.empty()) {
-                delwrite_map[b.args[0]] = static_cast<int>(i);
+                delwrite_map[clean_bus(b.args[0])] = static_cast<int>(i);
             }
         }
 
-        // Find output sink boxes (dac~ / out / ezdac~)
+        // Find output sink boxes (dac~ / output~ / out / ezdac~)
         std::vector<int> sinks;
         for (size_t i = 0; i < boxes.size(); ++i) {
-            if (boxes[i].op == "dac~" || boxes[i].op == "ezdac~" || boxes[i].op == "out" || boxes[i].op == "out~") {
+            if (boxes[i].op == "dac~" || boxes[i].op == "ezdac~" || boxes[i].op == "out" ||
+                boxes[i].op == "out~" || boxes[i].op == "output~") {
                 sinks.push_back(static_cast<int>(i));
             }
         }
@@ -669,7 +739,9 @@ struct GraphLowerer {
         }
 
         out.is_fx = detected_fx || hint_fx;
-        if (!out.is_fx && !has_env_or_amp && final_expr.find("env") == std::string::npos) {
+        // Always gate Synth output by `* env` unless the final output expression already multiplies `env`
+        // (prevents continuous Pd/Max tutorial patches like `E08.phase.mod.pd` from droning endlessly!).
+        if (!out.is_fx && final_expr.find("env") == std::string::npos) {
             final_expr = "(" + final_expr + ") * env";
         }
 
@@ -741,15 +813,34 @@ inline PatchImportResult import_pure_data(const std::string &src, bool hint_fx) 
         return toks;
     };
 
+    // Track Pure Data canvas nesting! Each nested `#N canvas ...` starts a subpatch whose
+    // objects do NOT increment root-canvas box indices until `#X restore` returns to root!
+    int canvas_depth = -1;
     for (const auto &rec : records) {
         auto toks = split_ws(rec);
         if (toks.size() < 2) continue;
-        if (toks[0] == "#N" && toks[1] == "canvas" && toks.size() >= 7) {
-            if (!is_number_str(toks[6])) title = to_upper(toks[6]);
+        if (toks[0] == "#N" && toks[1] == "canvas") {
+            ++canvas_depth;
+            if (canvas_depth == 0 && toks.size() >= 7 && !is_number_str(toks[6])) {
+                title = to_upper(toks[6]);
+            }
             continue;
         }
         if (toks[0] != "#X") continue;
         const std::string kind = toks[1];
+
+        if (kind == "restore") {
+            canvas_depth = std::max(0, canvas_depth - 1);
+            if (canvas_depth == 0) {
+                // In Pd, `#X restore x y name` occupies 1 box slot on the parent canvas!
+                GraphBox b{};
+                b.id = static_cast<int>(gl.boxes.size());
+                b.op = (toks.size() >= 5) ? to_lower(toks[4]) : "subpatch";
+                gl.boxes.push_back(std::move(b));
+            }
+            continue;
+        }
+        if (canvas_depth > 0) continue; // Ignore internal subpatch graphs so root indices stay 100% exact!
 
         if (kind == "obj" && toks.size() >= 5) {
             GraphBox b{};
@@ -764,13 +855,18 @@ inline PatchImportResult import_pure_data(const std::string &src, bool hint_fx) 
                 b.args = {lbl, "@min", lo_s, "@max", hi_s};
             }
             gl.boxes.push_back(std::move(b));
-        } else if (kind == "floatatom" || kind == "msg" || kind == "text") {
+        } else if (kind == "floatatom" || kind == "symbolatom" || kind == "msg" || kind == "text") {
             GraphBox b{};
             b.id = static_cast<int>(gl.boxes.size());
             b.op = kind;
             if (kind == "floatatom") {
                 // #X floatatom x y width lo hi pos label rcv snd
-                std::string lbl = (toks.size() > 8 && toks[8] != "-") ? toks[8] : ("ctrl" + std::to_string(b.id + 1));
+                std::string lbl;
+                if (toks.size() > 8 && toks[8] != "-") lbl = toks[8];
+                else if (toks.size() > 9 && toks[9] != "-") lbl = toks[9];
+                else lbl = "ctrl" + std::to_string(b.id + 1);
+                // Strip Pd `$0-` locality prefix cleanly
+                if (lbl.rfind("$0-", 0) == 0) lbl = lbl.substr(3);
                 b.args.push_back(lbl);
                 if (toks.size() > 6) {
                     double lo = 0, hi = 0;
@@ -800,72 +896,145 @@ inline PatchImportResult import_pure_data(const std::string &src, bool hint_fx) 
 
 // ============================================================================
 // Frontend 2: Max/MSP & gen~ (.gendsp / .maxpat) Zero-Dependency JSON Parser
+//   Automatically unwraps embedded `"text": "gen~"` subpatchers inside full
+//   `.maxpat` files AND scopes boxes/lines strictly to the selected patcher!
 // ============================================================================
 inline PatchImportResult import_max_gen(const std::string &src, bool hint_fx) {
     GraphLowerer gl;
     std::map<std::string, int> id_map;
 
-    auto read_json_str = [&](size_t &pos) -> std::string {
-        std::string out;
-        if (pos >= src.size() || src[pos] != '"') return out;
-        ++pos;
-        while (pos < src.size()) {
-            char ch = src[pos++];
-            if (ch == '\\' && pos < src.size()) {
-                out.push_back(src[pos++]);
-            } else if (ch == '"') {
-                break;
-            } else {
-                out.push_back(ch);
+    auto extract_balanced = [](const std::string &s, size_t open_pos, char open_ch, char close_ch) -> std::string {
+        if (open_pos >= s.size() || s[open_pos] != open_ch) return {};
+        int depth = 0;
+        bool in_str = false;
+        for (size_t i = open_pos; i < s.size(); ++i) {
+            if (s[i] == '"' && (i == 0 || s[i - 1] != '\\')) in_str = !in_str;
+            if (!in_str) {
+                if (s[i] == open_ch) ++depth;
+                else if (s[i] == close_ch && --depth == 0) return s.substr(open_pos, i - open_pos + 1);
             }
-        }
-        return out;
-    };
-
-    auto find_key_str = [&](const std::string &blk, const std::string &key) -> std::string {
-        const std::string pat = "\"" + key + "\"";
-        size_t p = blk.find(pat);
-        if (p == std::string::npos) return {};
-        p = blk.find(':', p + pat.size());
-        if (p == std::string::npos) return {};
-        ++p;
-        while (p < blk.size() && std::isspace(static_cast<unsigned char>(blk[p]))) ++p;
-        if (p < blk.size() && blk[p] == '"') {
-            std::string out;
-            ++p;
-            while (p < blk.size()) {
-                char ch = blk[p++];
-                if (ch == '\\' && p < blk.size()) out.push_back(blk[p++]);
-                else if (ch == '"') break;
-                else out.push_back(ch);
-            }
-            return out;
         }
         return {};
     };
 
-    // Extract every `"box" : { ... }` object block cleanly by balanced braces
-    size_t pos = 0;
-    while ((pos = src.find("\"box\"", pos)) != std::string::npos) {
-        size_t ob = src.find('{', pos + 5);
-        if (ob == std::string::npos) break;
+    auto find_key_str_shallow = [&](const std::string &blk, const std::string &key) -> std::string {
+        const std::string pat = "\"" + key + "\"";
         int depth = 0;
-        size_t i = ob;
         bool in_str = false;
-        for (; i < src.size(); ++i) {
-            if (src[i] == '"' && (i == 0 || src[i - 1] != '\\')) in_str = !in_str;
+        for (size_t i = 0; i < blk.size(); ++i) {
+            const char ch = blk[i];
+            if (ch == '"' && (i == 0 || blk[i - 1] != '\\')) {
+                if (!in_str && depth == 1 && blk.compare(i, pat.size(), pat) == 0) {
+                    size_t p = blk.find(':', i + pat.size());
+                    if (p == std::string::npos) return {};
+                    ++p;
+                    while (p < blk.size() && std::isspace(static_cast<unsigned char>(blk[p]))) ++p;
+                    if (p < blk.size() && blk[p] == '"') {
+                        std::string out;
+                        ++p;
+                        while (p < blk.size()) {
+                            char c2 = blk[p++];
+                            if (c2 == '\\' && p < blk.size()) out.push_back(blk[p++]);
+                            else if (c2 == '"') break;
+                            else out.push_back(c2);
+                        }
+                        return out;
+                    }
+                    return {};
+                }
+                in_str = !in_str;
+                continue;
+            }
             if (!in_str) {
-                if (src[i] == '{') ++depth;
-                else if (src[i] == '}' && --depth == 0) { ++i; break; }
+                if (ch == '{' || ch == '[') ++depth;
+                else if (ch == '}' || ch == ']') --depth;
             }
         }
-        const std::string blk = src.substr(ob, i - ob);
-        pos = i;
+        return {};
+    };
 
-        const std::string bid = find_key_str(blk, "id");
-        const std::string mcls = to_lower(find_key_str(blk, "maxclass"));
-        const std::string txt = find_key_str(blk, "text");
-        if (bid.empty()) continue;
+    auto find_key_block_shallow = [&](const std::string &blk, const std::string &key, char open_ch, char close_ch) -> std::string {
+        const std::string pat = "\"" + key + "\"";
+        int depth = 0;
+        bool in_str = false;
+        for (size_t i = 0; i < blk.size(); ++i) {
+            const char ch = blk[i];
+            if (ch == '"' && (i == 0 || blk[i - 1] != '\\')) {
+                if (!in_str && depth == 1 && blk.compare(i, pat.size(), pat) == 0) {
+                    size_t p = blk.find(':', i + pat.size());
+                    if (p == std::string::npos) return {};
+                    ++p;
+                    while (p < blk.size() && std::isspace(static_cast<unsigned char>(blk[p]))) ++p;
+                    if (p < blk.size() && blk[p] == open_ch) return extract_balanced(blk, p, open_ch, close_ch);
+                    return {};
+                }
+                in_str = !in_str;
+                continue;
+            }
+            if (!in_str) {
+                if (ch == '{' || ch == '[') ++depth;
+                else if (ch == '}' || ch == ']') --depth;
+            }
+        }
+        return {};
+    };
+
+    size_t root_ob = src.find('{');
+    std::string root_obj = (root_ob != std::string::npos) ? extract_balanced(src, root_ob, '{', '}') : src;
+    std::string active_patcher = find_key_block_shallow(root_obj, "patcher", '{', '}');
+    if (active_patcher.empty()) active_patcher = root_obj;
+
+    std::string title = "MAX GEN~ PATCH";
+    auto split_json_array = [&](const std::string &arr) -> std::vector<std::string> {
+        std::vector<std::string> items;
+        if (arr.size() < 2 || arr.front() != '[') return items;
+        size_t i = 1;
+        while (i + 1 < arr.size()) {
+            while (i + 1 < arr.size() && (std::isspace(static_cast<unsigned char>(arr[i])) || arr[i] == ',')) ++i;
+            if (i + 1 >= arr.size() || arr[i] == ']') break;
+            if (arr[i] == '{') {
+                std::string obj = extract_balanced(arr, i, '{', '}');
+                if (obj.empty()) break;
+                items.push_back(obj);
+                i += obj.size();
+            } else {
+                ++i;
+            }
+        }
+        return items;
+    };
+
+    // If outer .maxpat wraps a `gen~` object containing its own `"patcher"`, step straight into that `gen~` DSP graph!
+    {
+        const std::string outer_boxes_arr = find_key_block_shallow(active_patcher, "boxes", '[', ']');
+        for (const auto &entry : split_json_array(outer_boxes_arr)) {
+            const std::string box_obj = find_key_block_shallow(entry, "box", '{', '}');
+            if (box_obj.empty()) continue;
+            const std::string raw_txt = find_key_str_shallow(box_obj, "text");
+            const std::string txt = to_lower(raw_txt);
+            const std::string mcls = to_lower(find_key_str_shallow(box_obj, "maxclass"));
+            if (mcls == "comment" && title == "MAX GEN~ PATCH" && raw_txt.size() >= 3 && raw_txt.size() <= 28) {
+                title = to_upper(raw_txt);
+            }
+            if (txt == "gen~" || txt.rfind("gen~ ", 0) == 0) {
+                const std::string sub = find_key_block_shallow(box_obj, "patcher", '{', '}');
+                if (!sub.empty()) {
+                    active_patcher = sub;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Parse ONLY top-level boxes & patchlines of `active_patcher` (zero ID collisions with subpatchers!)
+    const std::string boxes_arr = find_key_block_shallow(active_patcher, "boxes", '[', ']');
+    for (const auto &entry : split_json_array(boxes_arr)) {
+        const std::string blk = find_key_block_shallow(entry, "box", '{', '}');
+        if (blk.empty()) continue;
+        const std::string bid  = find_key_str_shallow(blk, "id");
+        const std::string mcls = to_lower(find_key_str_shallow(blk, "maxclass"));
+        const std::string txt  = find_key_str_shallow(blk, "text");
+        if (bid.empty() || mcls == "comment") continue;
 
         GraphBox b{};
         b.id = static_cast<int>(gl.boxes.size());
@@ -877,8 +1046,9 @@ inline PatchImportResult import_max_gen(const std::string &src, bool hint_fx) {
             while (ss >> tok) b.args.push_back(tok);
         } else {
             b.op = mcls;
-            if (mcls == "flonum" || mcls == "number" || mcls == "dial" || mcls == "slider") {
-                const std::string nm = find_key_str(blk, "varname");
+            if (mcls == "flonum" || mcls == "number" || mcls == "dial" || mcls == "slider" ||
+                mcls == "live.dial" || mcls == "live.slider" || mcls == "live.numbox") {
+                const std::string nm = find_key_str_shallow(blk, "varname");
                 if (!nm.empty()) b.args.push_back(nm);
             }
         }
@@ -886,32 +1056,15 @@ inline PatchImportResult import_max_gen(const std::string &src, bool hint_fx) {
         gl.boxes.push_back(std::move(b));
     }
 
-    // Extract every `"patchline" : { "source": ["obj-1", 0], "destination": ["obj-2", 1] }`
-    pos = 0;
-    while ((pos = src.find("\"patchline\"", pos)) != std::string::npos) {
-        size_t ob = src.find('{', pos + 11);
-        if (ob == std::string::npos) break;
-        int depth = 0;
-        size_t i = ob;
-        bool in_str = false;
-        for (; i < src.size(); ++i) {
-            if (src[i] == '"' && (i == 0 || src[i - 1] != '\\')) in_str = !in_str;
-            if (!in_str) {
-                if (src[i] == '{') ++depth;
-                else if (src[i] == '}' && --depth == 0) { ++i; break; }
-            }
-        }
-        const std::string blk = src.substr(ob, i - ob);
-        pos = i;
+    const std::string lines_arr = find_key_block_shallow(active_patcher, "lines", '[', ']');
+    for (const auto &entry : split_json_array(lines_arr)) {
+        const std::string blk = find_key_block_shallow(entry, "patchline", '{', '}');
+        if (blk.empty()) continue;
 
         auto parse_endpoint = [&](const char *key, std::string &out_id, int &out_port) -> bool {
-            const std::string pat = std::string("\"") + key + "\"";
-            size_t p = blk.find(pat);
-            if (p == std::string::npos) return false;
-            size_t lb = blk.find('[', p);
-            size_t rb = blk.find(']', lb);
-            if (lb == std::string::npos || rb == std::string::npos) return false;
-            auto parts = split_args_balanced(blk.substr(lb + 1, rb - lb - 1), ',');
+            const std::string arr = find_key_block_shallow(blk, key, '[', ']');
+            if (arr.size() < 2) return false;
+            auto parts = split_args_balanced(arr.substr(1, arr.size() - 2), ',');
             if (parts.size() < 2) return false;
             std::string s = trim(parts[0]);
             if (s.size() >= 2 && s.front() == '"' && s.back() == '"') s = s.substr(1, s.size() - 2);
@@ -924,13 +1077,14 @@ inline PatchImportResult import_max_gen(const std::string &src, bool hint_fx) {
         int sport = 0, dport = 0;
         if (parse_endpoint("source", sid, sport) && parse_endpoint("destination", did, dport)) {
             if (id_map.count(sid) && id_map.count(did)) {
-                gl.boxes[static_cast<size_t>(id_map[did])].inlet_src[dport] = id_map[sid];
+                auto &dst = gl.boxes[static_cast<size_t>(id_map[did])];
+                dst.inlet_src[dport] = id_map[sid];
+                dst.inlet_out[dport] = sport;
             }
         }
     }
-    (void)read_json_str;
 
-    return gl.finalize(PatchFormat::MaxGen, "MAX/GEN~", "MAX GEN~ PATCH", hint_fx);
+    return gl.finalize(PatchFormat::MaxGen, "MAX/GEN~", title, hint_fx);
 }
 
 // ============================================================================
@@ -973,9 +1127,15 @@ inline PatchImportResult import_supercollider(const std::string &src, bool hint_
         }
     }
 
-    // Extract function body inside outermost `{ ... }`
+    // Extract function body inside SynthDef's `{ ... }` (skips outer `s.waitForBoot({ ... })` wrappers!)
     std::string body = clean;
-    size_t lb = clean.find('{');
+    size_t search_from = 0;
+    {
+        size_t sd = clean.find("SynthDef");
+        if (sd != std::string::npos) search_from = sd;
+    }
+    size_t lb = clean.find('{', search_from);
+    if (lb == std::string::npos) lb = clean.find('{');
     if (lb != std::string::npos) {
         int depth = 0;
         size_t rb = clean.size();
@@ -996,7 +1156,11 @@ inline PatchImportResult import_supercollider(const std::string &src, bool hint_
         double def_v = NAN;
         if (eq != std::string::npos) is_number_str(decl.substr(eq + 1), &def_v);
         const std::string nl = to_lower(nm);
-        if (nm.empty() || nl == "out" || nl == "bus" || nl == "doneaction") return;
+        if (nm.empty() || nl == "out" || nl == "bus" || nl == "doneaction" || nl == "pan" ||
+            nl == "att" || nl == "dec" || nl == "sus" || nl == "rel" || nl == "curve" || nl == "crv") {
+            if (std::isfinite(def_v)) arg_map[nm] = fmt_num(def_v);
+            return;
+        }
         if (nl == "freq" || nl == "hz" || nl == "pitch") { arg_map[nm] = "freq"; return; }
         if (nl == "gate" || nl == "trig" || nl == "t_trig") { arg_map[nm] = "gate"; return; }
         if (nl == "amp" || nl == "vel" || nl == "velocity") { arg_map[nm] = "vel"; return; }
@@ -1020,6 +1184,103 @@ inline PatchImportResult import_supercollider(const std::string &src, bool hint_
     auto rewrite_expr = [&](auto &self, std::string ex) -> std::string {
         ex = trim(ex);
         if (ex.empty()) return "0";
+
+        // 0a. Collapse `Env.adsr(...).kr(...)` / `Env.perc(...).ar(...)` / `Env(...).kr(...)` directly to `env`!
+        for (int iter = 0; iter < 12; ++iter) {
+            size_t ep = ex.find("Env");
+            if (ep == std::string::npos) break;
+            const bool left_ok = (ep == 0 || (!std::isalnum(static_cast<unsigned char>(ex[ep - 1])) && ex[ep - 1] != '_'));
+            if (!left_ok || (ep + 3 < ex.size() && std::isalnum(static_cast<unsigned char>(ex[ep + 3])))) break;
+            size_t p = ep + 3;
+            while (p < ex.size() && (std::isalnum(static_cast<unsigned char>(ex[p])) || ex[p] == '.' || ex[p] == '_')) ++p;
+            if (p < ex.size() && ex[p] == '(') {
+                int d = 0;
+                for (; p < ex.size(); ++p) {
+                    if (ex[p] == '(') ++d;
+                    else if (ex[p] == ')' && --d == 0) { ++p; break; }
+                }
+                if (p + 3 <= ex.size() && ex[p] == '.' &&
+                    (ex.compare(p + 1, 2, "kr") == 0 || ex.compare(p + 1, 2, "ar") == 0)) {
+                    p += 3;
+                    while (p < ex.size() && std::isspace(static_cast<unsigned char>(ex[p]))) ++p;
+                    if (p < ex.size() && ex[p] == '(') {
+                        int d2 = 0;
+                        for (; p < ex.size(); ++p) {
+                            if (ex[p] == '(') ++d2;
+                            else if (ex[p] == ')' && --d2 == 0) { ++p; break; }
+                        }
+                    }
+                }
+                ex.replace(ep, p - ep, "env");
+            } else {
+                break;
+            }
+        }
+
+        // 0b. Collapse SC `Mix(...)` / `Mix.fill(N, { ... })` and `Rand(a,b)` / `rrand(a,b)` cleanly
+        for (int iter = 0; iter < 12; ++iter) {
+            size_t mp = ex.find("Mix.fill(");
+            if (mp == std::string::npos) break;
+            int d = 0;
+            size_t end_p = mp + 8;
+            for (size_t j = mp + 8; j < ex.size(); ++j) {
+                if (ex[j] == '(') ++d;
+                else if (ex[j] == ')' && --d == 0) { end_p = j + 1; break; }
+            }
+            const std::string inner = ex.substr(mp + 9, end_p - (mp + 10));
+            size_t lb2 = inner.find('{');
+            size_t rb2 = inner.rfind('}');
+            std::string rep = "0";
+            if (lb2 != std::string::npos && rb2 != std::string::npos && rb2 > lb2) {
+                auto sub_stmts = split_args_balanced(inner.substr(lb2 + 1, rb2 - lb2 - 1), ';');
+                if (!sub_stmts.empty()) rep = self(self, sub_stmts.back());
+            }
+            ex.replace(mp, end_p - mp, rep);
+        }
+        for (const char *rf : {"Mix(", "Rand(", "rrand(", "IRand("}) {
+            const std::string pat(rf);
+            size_t p = 0;
+            while ((p = ex.find(pat, p)) != std::string::npos) {
+                int d = 0;
+                size_t end_p = p + pat.size() - 1;
+                for (size_t j = p + pat.size() - 1; j < ex.size(); ++j) {
+                    if (ex[j] == '(') ++d;
+                    else if (ex[j] == ')' && --d == 0) { end_p = j + 1; break; }
+                }
+                const std::string inner = ex.substr(p + pat.size(), end_p - (p + pat.size() + 1));
+                auto a = split_args_balanced(inner, ',');
+                std::string rep = "0";
+                if (pat == "Mix(") {
+                    rep = a.empty() ? "0" : self(self, a[0]);
+                } else {
+                    double v0 = 0.0, v1 = 1.0;
+                    if (a.size() >= 2 && is_number_str(a[0], &v0) && is_number_str(a[1], &v1)) rep = fmt_num(0.5 * (v0 + v1));
+                    else rep = a.empty() ? "0.5" : a[0];
+                }
+                ex.replace(p, end_p - p, rep);
+                p += rep.size();
+            }
+        }
+
+        // 0c. Collapse inline SC multichannel array literals `[1.0, 1.001, 2.0]` inside expressions -> first element
+        for (int iter = 0; iter < 16; ++iter) {
+            size_t lb2 = ex.find('[');
+            if (lb2 == std::string::npos) break;
+            size_t rb2 = ex.find(']', lb2);
+            if (rb2 == std::string::npos) break;
+            const std::string inside = ex.substr(lb2 + 1, rb2 - lb2 - 1);
+            if (inside.find("..") != std::string::npos) break;
+            if (lb2 > 0 && (std::isalnum(static_cast<unsigned char>(ex[lb2 - 1])) || ex[lb2 - 1] == '_')) {
+                ex.erase(lb2, rb2 - lb2 + 1);
+                continue;
+            }
+            auto elems = split_args_balanced(inside, ',');
+            std::string rep = elems.empty() ? "0" : trim(elems[0]);
+            if (elems.size() == 2 && trim(elems[0]) != trim(elems[1]) && inside.find("ph(") != std::string::npos) {
+                rep = "select(ch, " + trim(elems[0]) + ", " + trim(elems[1]) + ")";
+            }
+            ex.replace(lb2, rb2 - lb2 + 1, rep);
+        }
 
         // 1. Rewrite SC UGen.ar(...) / UGen.kr(...) calls (innermost-first safe loop!)
         for (int iter = 0; iter < 48; ++iter) {
@@ -1072,7 +1333,7 @@ inline PatchImportResult import_supercollider(const std::string &src, bool hint_
 
             std::string rep;
             const std::string ul = to_lower(ugen);
-            if (ul == "sinosc" || ul == "fskinosc" || ul == "osc") {
+            if (ul == "sinosc" || ul == "sinoscfb" || ul == "fskinosc" || ul == "osc") {
                 rep = "sin(tau*ph(" + arg(0, "freq") + "))";
             } else if (ul == "saw" || ul == "lfsaw") {
                 rep = "saw(ph(" + arg(0, "freq") + "))";
@@ -1081,6 +1342,8 @@ inline PatchImportResult import_supercollider(const std::string &src, bool hint_
                 rep = "pulse(ph(" + arg(0, "freq") + "), " + pw + ")";
             } else if (ul == "lftri" || ul == "varsaw") {
                 rep = "tri(ph(" + arg(0, "freq") + "))";
+            } else if (ul == "lag" || ul == "lag2" || ul == "varlag") {
+                rep = arg(0, "freq");
             } else if (ul == "whitenoise" || ul == "brownnoise") {
                 rep = "noise()";
             } else if (ul == "pinknoise") {
@@ -1128,13 +1391,13 @@ inline PatchImportResult import_supercollider(const std::string &src, bool hint_
             ex.replace(ustart, call_end - ustart, rep);
         }
 
-        // 2. Rewrite SC postfix methods: .tanh, .softclip, .distort, .fold2(a), .clip2(a), .midicps, .range(a,b), .lag(t)
+        // 2. Rewrite SC postfix methods: .tanh, .softclip, .distort, .fold2, .clip2, .midicps, .midiratio, .dbamp, .sum, .range, .lag
         for (int iter = 0; iter < 32; ++iter) {
             size_t dot = std::string::npos;
             std::string meth;
             static const char *kMeths[] = {
-                "exprange", "range", "softclip", "distort", "midicps",
-                "fold2", "clip2", "tanh", "abs", "lag", "dup"
+                "exprange", "midiratio", "softclip", "distort", "midicps", "squared",
+                "range", "fold2", "clip2", "dbamp", "cubed", "tanh", "abs", "lag", "dup", "pow", "sum", "neg"
             };
             for (const char *m : kMeths) {
                 const std::string pat = std::string(".") + m;
@@ -1189,7 +1452,20 @@ inline PatchImportResult import_supercollider(const std::string &src, bool hint_
                 rep = "(" + lo + " + (" + hi + " - " + lo + ")*(0.5 + 0.5*(" + recv + ")))";
             } else if (meth == "lag") {
                 rep = "slew(" + recv + ", 18)";
-            } else if (meth == "dup") {
+            } else if (meth == "pow") {
+                const std::string e = margs.empty() ? "2" : margs[0];
+                rep = "pow(" + recv + ", " + e + ")";
+            } else if (meth == "midiratio") {
+                rep = "pow(2, (" + recv + ")/12)";
+            } else if (meth == "dbamp") {
+                rep = "pow(10, (" + recv + ")/20)";
+            } else if (meth == "squared") {
+                rep = "((" + recv + ")*(" + recv + "))";
+            } else if (meth == "cubed") {
+                rep = "((" + recv + ")*(" + recv + ")*(" + recv + "))";
+            } else if (meth == "neg") {
+                rep = "(-(" + recv + "))";
+            } else if (meth == "dup" || meth == "sum") {
                 rep = recv;
             }
             ex.replace(rstart, mend - rstart, rep);
@@ -1273,12 +1549,12 @@ inline PatchImportResult import_supercollider(const std::string &src, bool hint_
         st = trim(st);
         if (st.empty()) continue;
         ++raw_count;
-        if (st.rfind("arg ", 0) == 0) {
-            for (const auto &a : split_args_balanced(st.substr(4), ',')) register_sc_arg(a);
+        if (st.rfind("arg", 0) == 0 && st.size() > 3 && std::isspace(static_cast<unsigned char>(st[3]))) {
+            for (const auto &a : split_args_balanced(st.substr(3), ',')) register_sc_arg(a);
             continue;
         }
-        if (st.rfind("var ", 0) == 0) {
-            st = trim(st.substr(4));
+        if (st.rfind("var", 0) == 0 && st.size() > 3 && std::isspace(static_cast<unsigned char>(st[3]))) {
+            st = trim(st.substr(3));
             if (st.find('=') == std::string::npos) continue; // Pure `var sig, flt;` declaration
         }
 
@@ -1289,9 +1565,10 @@ inline PatchImportResult import_supercollider(const std::string &src, bool hint_
         if (is_assign) {
             const std::string raw_lhs = trim(st.substr(0, eq));
             const std::string rhs = rename_locals(annotate_params(rewrite_expr(rewrite_expr, trim(st.substr(eq + 1)))));
-            // Skip pure Env.adsr(...) or trivial `env = env` assignments
+            // Skip pure Env.adsr(...) or trivial `env = env` or `freq = freq` no-op assignments
             if (rhs.find("Env.") != std::string::npos) continue;
             if (to_lower(raw_lhs) == "env" && rhs == "env") continue;
+            if (to_lower(raw_lhs) == "freq" && rhs == "freq") continue;
             const std::string lhs = sanitize_ident(raw_lhs, "s");
             if (lhs != raw_lhs) local_rename[raw_lhs] = lhs;
             IrStage stage{};
@@ -1443,7 +1720,7 @@ inline PatchImportResult import_csound(const std::string &src, bool hint_fx) {
             continue;
         }
 
-        // Tokenize `lhs opcode arg1, arg2, ...` OR `lhs = expr`
+        // Tokenize `lhs opcode arg1, arg2, ...` OR modern Csound 6/7 functional `lhs = opcode(arg1, arg2)`
         std::istringstream ls(line);
         std::string tok0, tok1;
         if (!(ls >> tok0 >> tok1)) continue;
@@ -1452,7 +1729,28 @@ inline PatchImportResult import_csound(const std::string &src, bool hint_fx) {
         rest = trim(rest);
 
         const std::string lhs = sanitize_ident(tok0, "s");
-        const std::string op = to_lower(tok1);
+        std::string op = to_lower(tok1);
+
+        // Unwrap modern Csound 6/7 functional call `aFlt = moogladder(aSig, kCut, kRes)` into classic opcode form!
+        if (op == "=") {
+            const size_t lp = rest.find('(');
+            if (lp != std::string::npos && rest.back() == ')') {
+                const std::string fn_cand = to_lower(trim(rest.substr(0, lp)));
+                bool is_ident = !fn_cand.empty();
+                for (char c : fn_cand) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') is_ident = false;
+                static const std::set<std::string> kCsFuncOps = {
+                    "cpsmidi", "cpspch", "cpsoct", "ampmidi", "chnget", "madsr", "adsr", "linen", "expon", "line", "expseg",
+                    "inch", "in", "ins", "oscil", "oscili", "poscil", "poscil3", "vco2", "noise", "rand", "pinkish", "phasor",
+                    "moogladder", "moogvcf", "moogvcf2", "butterlp", "tone", "tonex", "lowpass2", "butterhp", "atone",
+                    "butterbp", "reson", "resonx", "comb", "vcomb", "alpass", "delay", "vdelay", "vdelay3",
+                    "distort1", "tanh", "fold", "clip", "limit", "dcblock", "dcblock2", "samphold", "port", "portk"
+                };
+                if (is_ident && kCsFuncOps.count(fn_cand)) {
+                    op = fn_cand;
+                    rest = trim(rest.substr(lp + 1, rest.size() - lp - 2));
+                }
+            }
+        }
 
         if (op == "=" || op == "init") {
             double v = 0.0;
@@ -1591,8 +1889,8 @@ public:
             (src.find("#X obj") != std::string::npos && src.find("#X connect") != std::string::npos)) {
             return PatchFormat::PureData;
         }
-        if (src.find("\"patcher\"") != std::string::npos &&
-            src.find("\"boxes\"") != std::string::npos &&
+        // Accept BOTH full `.maxpat`/`.gendsp` files AND raw Max Ctrl+C clipboard JSON snippets (`{"boxes":..., "lines":...}`)!
+        if (src.find("\"boxes\"") != std::string::npos &&
             src.find("\"lines\"") != std::string::npos) {
             return PatchFormat::MaxGen;
         }

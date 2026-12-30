@@ -4,6 +4,8 @@
 #include <clap/clap.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 
@@ -60,10 +62,10 @@ inline std::string read_clipboard_text() {
         FILE *fp = popen(cmd, "r");
         if (!fp) continue;
         std::string out;
-        char buf[512];
+        char buf[4096];
         while (size_t n = std::fread(buf, 1, sizeof(buf), fp)) {
             out.append(buf, n);
-            if (out.size() > 4096) break;
+            if (out.size() > 524288) break;
         }
         const int rc = pclose(fp);
         if (rc == 0 && !out.empty()) return out;

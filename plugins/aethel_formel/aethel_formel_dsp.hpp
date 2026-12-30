@@ -2344,8 +2344,9 @@ public:
     }
 
     // Call once per block (or sample) to detect hot formula swaps cleanly!
+    // Returns true if a new program swapped in (so caller can snap param smoothers inside the 18ms crossfade -> ZERO sweep!).
     // Only clears delay buffers actually used by previous or new formula (eliminates 8.4MB audio-thread memset stall!)
-    void sync_program(uint32_t gen, int new_delay_slots = kMaxDelaySlots) noexcept {
+    bool sync_program(uint32_t gen, int new_delay_slots = kMaxDelaySlots) noexcept {
         if (gen != m_seen_gen) {
             m_seen_gen = gen;
             const int clear_d = std::clamp(std::max(m_active_delays, new_delay_slots), 0, kMaxDelaySlots);
@@ -2363,7 +2364,9 @@ public:
                     }
                 }
             }
+            return true;
         }
+        return false;
     }
 
     inline int active_voice_count() const noexcept {

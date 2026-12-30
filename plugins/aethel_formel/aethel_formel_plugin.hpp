@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -106,6 +107,7 @@ struct AethelFormelPlug {
 
     // UI-thread Formula Editor & Preset Library state
     std::vector<FormelEntry> library;
+    std::vector<FormelEntry> fx_library;
     std::string editor_text;
     size_t cursor_pos{0};
     bool editor_focused{false};
@@ -139,6 +141,8 @@ struct AethelFormelPlug {
     enum class StageView : uint8_t { Flow = 0, Scope = 1, XyPad = 2 };
     StageView stage_view{StageView::Flow};
     SignalFlowGraph flow_graph;
+    std::string flow_source_text;
+    std::vector<int> bypassed_stmts;
     uint32_t flow_gen{0};
     int flow_sel_idx{-1};
     int flow_hover_idx{-1};
@@ -148,12 +152,373 @@ struct AethelFormelPlug {
     Rect r_tab_flow{};
     Rect r_tab_scope{};
     Rect r_tab_xy{};
+    Rect r_btn_flow_left{};
+    Rect r_btn_flow_right{};
+    Rect r_btn_flow_swap{};
+    Rect r_btn_flow_add{};
+    Rect r_btn_flow_byp{};
+    Rect r_btn_flow_rm{};
     AethelCadUi *ui_raw{nullptr};
+
+    void sync_bypass_flags() {
+        for (auto &nd : flow_graph.nodes) {
+            nd.bypassed = (nd.source_stmt >= 0 &&
+                           std::find(bypassed_stmts.begin(), bypassed_stmts.end(), nd.source_stmt) != bypassed_stmts.end());
+        }
+    }
+
+    bool toggle_stage_bypass(int tile_idx) {
+        if (tile_idx < 0 || static_cast<size_t>(tile_idx) >= flow_graph.nodes.size()) return false;
+        const auto &nd = flow_graph.nodes[static_cast<size_t>(tile_idx)];
+        if (!nd.bypassable || nd.source_stmt < 0) return false;
+
+        const int stmt_i = nd.source_stmt;
+        auto it = std::find(bypassed_stmts.begin(), bypassed_stmts.end(), stmt_i);
+        bool now_byp = false;
+        if (it != bypassed_stmts.end()) {
+            bypassed_stmts.erase(it);
+            now_byp = false;
+        } else {
+            bypassed_stmts.push_back(stmt_i);
+            now_byp = true;
+        }
+        sync_bypass_flags();
+
+        const auto &prog = store.active();
+        std::array<std::string, 6> vnames{};
+        for (int i = 0; i < 6; ++i) {
+            if (prog.vars[i].active) vnames[static_cast<size_t>(i)] = prog.vars[i].name;
+        }
+        const std::string eff = FormulaTopologyExtractor::build_bypassed_formula(
+            editor_text, flow_graph, bypassed_stmts, vnames);
+        const CompiledFormula cf = store.publish(eff);
+        if (!cf.valid) {
+            // Roll back gracefully if an edge-case expression couldn't be bypassed cleanly
+            if (now_byp) {
+                bypassed_stmts.erase(std::remove(bypassed_stmts.begin(), bypassed_stmts.end(), stmt_i),
+                                     bypassed_stmts.end());
+            } else {
+                bypassed_stmts.push_back(stmt_i);
+            }
+            sync_bypass_flags();
+            set_toast("CANNOT BYPASS THIS STAGE");
+            return false;
+        }
+        flow_gen = store.generation();
+        scope_gen = 0; // Update transfer/waveform preview live!
+        char msg[112]{};
+        if (now_byp) {
+            std::snprintf(msg, sizeof(msg), "BYPASSED: %s (%s -> %s)",
+                          nd.title.c_str(), nd.id.c_str(), nd.bypass_fallback.c_str());
+        } else {
+            std::snprintf(msg, sizeof(msg), "ENGAGED: %s", nd.title.c_str());
+        }
+        set_toast(msg, 1.8f);
+        return true;
+    }
+
+    // 1-Click Live Modular Component Swapper (cycles OSC / FLT / NL / DLY in-place, keeps knobs & selection!)
+    bool swap_stage_component(int tile_idx) {
+        if (tile_idx < 0 || static_cast<size_t>(tile_idx) >= flow_graph.nodes.size()) return false;
+        const auto nd = flow_graph.nodes[static_cast<size_t>(tile_idx)];
+        if (!nd.swappable) return false;
+
+        const auto &prog = store.active();
+        std::array<std::string, 6> vnames{};
+        for (int i = 0; i < 6; ++i) {
+            if (prog.vars[i].active) vnames[static_cast<size_t>(i)] = prog.vars[i].name;
+        }
+
+        std::string next_formula;
+        std::string swap_label;
+        if (!FormulaTopologyExtractor::cycle_stage_component(editor_text, nd, vnames, next_formula, swap_label)) {
+            set_toast("NO SWAP VARIANT FOR THIS STAGE");
+            return false;
+        }
+
+        const int prev_sel = tile_idx;
+        editor_text = next_formula;
+        cursor_pos = editor_text.size();
+        if (compile_and_apply(editor_text, false, false)) {
+            sync_topology_graph();
+            if (prev_sel >= 0 && static_cast<size_t>(prev_sel) < flow_graph.nodes.size()) {
+                flow_sel_idx = prev_sel;
+            }
+            char msg[112]{};
+            std::snprintf(msg, sizeof(msg), "SWAPPED -> %s  (CLICK <> OR DBL-CLICK AGAIN)", swap_label.c_str());
+            set_toast(msg, 2.0f);
+            return true;
+        }
+        set_toast("SWAP FAILED COMPILE AUDIT");
+        return false;
+    }
+
+    const std::vector<FormelEntry> &splice_fx_library() const noexcept {
+        return kIsFx ? library : fx_library;
+    }
+
+    static void split_entry_cat_title(const std::string &full_name, std::string &out_cat, std::string &out_title) {
+        const auto pos = full_name.find(" / ");
+        if (pos == std::string::npos) {
+            out_cat = "CORE";
+            out_title = full_name;
+            return;
+        }
+        std::string cat = full_name.substr(0, pos);
+        if (cat.size() > 3 && std::isdigit(static_cast<unsigned char>(cat[0])) &&
+            std::isdigit(static_cast<unsigned char>(cat[1])) && cat[2] == ' ') {
+            cat = cat.substr(3);
+        }
+        out_cat = cat.empty() ? "CORE" : cat;
+        out_title = full_name.substr(pos + 3);
+    }
+
+    // Compile & hot-swap formula while preserving existing user knob positions for kept variable names
+    // and calibrating any brand-new spliced dials cleanly to their defaults (ZERO sweep!).
+    bool compile_and_apply_preserving_knobs(const std::string &src) {
+        std::vector<std::pair<std::string, float>> prev_vals;
+        {
+            const auto &old_prog = store.active();
+            for (int i = 0; i < 6; ++i) {
+                if (old_prog.vars[i].active) {
+                    std::string nl = old_prog.vars[i].name;
+                    for (char &ch : nl) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    prev_vals.push_back({std::move(nl), p_var[i].load(std::memory_order_relaxed)});
+                }
+            }
+        }
+        if (!compile_and_apply(src, false, false)) return false;
+        const auto &new_prog = store.active();
+        for (int i = 0; i < 6; ++i) {
+            float target_nv = 0.5f;
+            if (new_prog.vars[i].active) {
+                std::string nl = new_prog.vars[i].name;
+                for (char &ch : nl) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                bool kept = false;
+                for (const auto &pv : prev_vals) {
+                    if (pv.first == nl) { target_nv = pv.second; kept = true; break; }
+                }
+                if (!kept) {
+                    target_nv = static_cast<float>(new_prog.vars[i].unmap(new_prog.vars[i].def_v));
+                }
+            }
+            p_var[i].store(target_nv, std::memory_order_relaxed);
+            ui_queue.push({UiParamEvent::Begin, static_cast<uint32_t>(i), target_nv});
+            ui_queue.push({UiParamEvent::Change, static_cast<uint32_t>(i), target_nv});
+            ui_queue.push({UiParamEvent::End, static_cast<uint32_t>(i), target_nv});
+        }
+        state_dirty.store(true, std::memory_order_release);
+        if (host && host_params && host_params->rescan) {
+            host_params->rescan(host, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM_RESCAN_VALUES);
+        }
+        return true;
+    }
+
+    // Unified Contextual [SWAP V] Dropdown: reuses AethelCadUi Category-Tab Picker!
+    bool open_stage_swap_picker(int tile_idx) {
+        if (!ui_raw || tile_idx < 0 || static_cast<size_t>(tile_idx) >= flow_graph.nodes.size()) return false;
+        const auto nd = flow_graph.nodes[static_cast<size_t>(tile_idx)];
+        if (nd.source_stmt < 0 || nd.bypassed) return false;
+
+        std::vector<PickerItem> items;
+        if (nd.swappable) {
+            for (const auto &qo : FormulaTopologyExtractor::quick_swap_options_for_role(nd.role)) {
+                items.push_back({"QUICK", qo.label, "1:1 SWAP", std::string("Q:") + qo.key});
+            }
+        }
+
+        const bool as_synth_core = (!kIsFx && nd.role == ModuleRole::Source);
+        const auto &src_lib = as_synth_core ? library : splice_fx_library();
+        for (const auto &e : src_lib) {
+            std::string test_flat;
+            if (!FormulaTopologyExtractor::flatten_library_expr(e.formula, "x", as_synth_core, test_flat)) continue;
+            std::string cat, title;
+            split_entry_cat_title(e.name, cat, title);
+            items.push_back({cat, title, as_synth_core ? "SYNTH CORE" : "SPLICE FX", std::string("F:") + e.formula});
+        }
+        if (items.empty()) {
+            set_toast("NO COMPATIBLE SWAP MODULES FOUND");
+            return false;
+        }
+
+        const std::string init_cat = nd.swappable ? "QUICK" : items.front().category;
+        const std::string hdr = std::string("SWAP STAGE '") + nd.title + "'  /  PICK MODULE OR FORMULA";
+        ui_raw->open_picker_menu(
+            hdr, std::move(items), init_cat,
+            [this, tile_idx, nd, as_synth_core](int, const PickerItem &picked) {
+                const auto &prog = store.active();
+                std::array<std::string, 6> vnames{};
+                for (int i = 0; i < 6; ++i) {
+                    if (prog.vars[i].active) vnames[static_cast<size_t>(i)] = prog.vars[i].name;
+                }
+                std::string next_formula;
+                std::string err;
+                bool ok = false;
+                if (picked.payload.rfind("Q:", 0) == 0) {
+                    ok = FormulaTopologyExtractor::replace_stage_with_quick(
+                        editor_text, nd, picked.payload.substr(2), vnames, next_formula);
+                    if (!ok) err = "CANNOT APPLY QUICK SWAP HERE";
+                } else if (picked.payload.rfind("F:", 0) == 0) {
+                    ok = FormulaTopologyExtractor::splice_formula_into_stage(
+                        editor_text, flow_graph, nd, picked.payload.substr(2),
+                        false, as_synth_core, vnames, next_formula, err);
+                }
+                if (!ok) {
+                    set_toast(err.empty() ? "SWAP REJECTED" : err.c_str(), 2.4f);
+                    return;
+                }
+                if (!FormulaCompiler::compile(next_formula).valid) {
+                    set_toast("SPLICED FORMULA FAILED AUDIT / KEPT PREV", 2.4f);
+                    return;
+                }
+                editor_text = next_formula;
+                cursor_pos = editor_text.size();
+                if (compile_and_apply_preserving_knobs(editor_text)) {
+                    sync_topology_graph();
+                    if (tile_idx >= 0 && static_cast<size_t>(tile_idx) < flow_graph.nodes.size()) {
+                        flow_sel_idx = tile_idx;
+                    }
+                    char msg[112]{};
+                    std::snprintf(msg, sizeof(msg), "SWAPPED -> %s", picked.label.c_str());
+                    set_toast(msg, 2.0f);
+                }
+            },
+            r_btn_flow_swap);
+        return true;
+    }
+
+    // Unified Contextual [+ ADD] Dropdown: inserts 1 flat FX stage right after selected tile (max 7 stages!)
+    bool open_stage_add_picker(int tile_idx) {
+        if (!ui_raw || tile_idx < 0 || static_cast<size_t>(tile_idx) >= flow_graph.nodes.size()) return false;
+        const auto nd = flow_graph.nodes[static_cast<size_t>(tile_idx)];
+        if (nd.bypassed) return false;
+
+        std::vector<PickerItem> items = {
+            {"QUICK", "ADAA TUBE SATURATOR",    "INSERT FX", "adaa_tanh(x*drive[0.5..8=2.4])"},
+            {"QUICK", "BUCHLA WAVEFOLDER",      "INSERT FX", "adaa_fold(x*fold[1..7=2.4])"},
+            {"QUICK", "24DB LADDER FILTER",     "INSERT FX", "ladder(x, fc[100..12000=1800], res[0.2..3.4=1.3])"},
+            {"QUICK", "SVF BANDPASS RESONATOR", "INSERT FX", "bp(x, fc[160..9000=1400], q[0.6..8=2.2])"},
+            {"QUICK", "SVF HIGHPASS CLEANER",   "INSERT FX", "hp(x, hpf[30..2400=140], 0.7)"},
+            {"QUICK", "COMB RESONATOR (FB)",    "INSERT FX", "comb(x, ms[6..160=36], fb[0.1..0.85=0.62], 4800)"},
+            {"QUICK", "ALLPASS DIFFUSER",       "INSERT FX", "apf(x, ms[4..70=22], 0.68)"},
+            {"QUICK", "LOFI BIT CRUSHER",       "INSERT FX", "crush(x, rate[600..18000=4800])"}
+        };
+
+        for (const auto &e : splice_fx_library()) {
+            std::string test_flat;
+            if (!FormulaTopologyExtractor::flatten_library_expr(e.formula, "x", false, test_flat)) continue;
+            std::string cat, title;
+            split_entry_cat_title(e.name, cat, title);
+            items.push_back({cat, title, "FLAT STAGE", e.formula});
+        }
+
+        const std::string hdr = std::string("INSERT FX AFTER '") + nd.title + "'  /  MAX 7 STAGES";
+        ui_raw->open_picker_menu(
+            hdr, std::move(items), "QUICK",
+            [this, tile_idx, nd](int, const PickerItem &picked) {
+                const auto &prog = store.active();
+                std::array<std::string, 6> vnames{};
+                for (int i = 0; i < 6; ++i) {
+                    if (prog.vars[i].active) vnames[static_cast<size_t>(i)] = prog.vars[i].name;
+                }
+                std::string next_formula;
+                std::string err;
+                if (!FormulaTopologyExtractor::splice_formula_into_stage(
+                        editor_text, flow_graph, nd, picked.payload,
+                        true, false, vnames, next_formula, err)) {
+                    set_toast(err.empty() ? "CANNOT INSERT HERE" : err.c_str(), 2.6f);
+                    return;
+                }
+                if (!FormulaCompiler::compile(next_formula).valid) {
+                    set_toast("INSERTED STAGE FAILED AUDIT / KEPT PREV", 2.4f);
+                    return;
+                }
+                editor_text = next_formula;
+                cursor_pos = editor_text.size();
+                if (compile_and_apply_preserving_knobs(editor_text)) {
+                    sync_topology_graph();
+                    const int next_sel = std::min(tile_idx + 1, static_cast<int>(flow_graph.nodes.size()) - 1);
+                    if (next_sel >= 0) flow_sel_idx = next_sel;
+                    char msg[112]{};
+                    std::snprintf(msg, sizeof(msg), "INSERTED -> %s  (%zu STAGES)",
+                                  picked.label.c_str(), flow_graph.nodes.size());
+                    set_toast(msg, 2.2f);
+                }
+            },
+            r_btn_flow_add);
+        return true;
+    }
+
+    // 3-State Spatial Slide ([<] / [>]): A -> B  <-->  A || B (true parallel!)  <-->  B -> A!
+    bool reorder_stage(int tile_idx, int delta) {
+        if (tile_idx < 0 || static_cast<size_t>(tile_idx) >= flow_graph.nodes.size()) return false;
+        const auto nd = flow_graph.nodes[static_cast<size_t>(tile_idx)];
+        std::string next_formula, err, mode_lbl;
+        int new_stmt = nd.source_stmt;
+        if (!FormulaTopologyExtractor::move_stage(editor_text, flow_graph, nd, delta,
+                                                  next_formula, err, &new_stmt, &mode_lbl)) {
+            set_toast(err.empty() ? "CANNOT REORDER STAGE" : err.c_str(), 1.8f);
+            return false;
+        }
+        if (!FormulaCompiler::compile(next_formula).valid) {
+            set_toast("REORDER FAILED COMPILE AUDIT / KEPT PREV", 2.0f);
+            return false;
+        }
+        editor_text = next_formula;
+        cursor_pos = editor_text.size();
+        if (compile_and_apply_preserving_knobs(editor_text)) {
+            sync_topology_graph();
+            int next_sel = std::clamp(tile_idx, 0, static_cast<int>(flow_graph.nodes.size()) - 1);
+            for (size_t i = 0; i < flow_graph.nodes.size(); ++i) {
+                if (flow_graph.nodes[i].source_stmt == new_stmt) { next_sel = static_cast<int>(i); break; }
+            }
+            flow_sel_idx = next_sel;
+            set_toast(mode_lbl.empty() ? "REORDERED" : mode_lbl.c_str(), 1.9f);
+            return true;
+        }
+        return false;
+    }
+
+    // Safe Clean Stage Removal ([RM]): deletes processing stage & splices predecessor cleanly downstream!
+    bool remove_selected_stage(int tile_idx) {
+        if (tile_idx < 0 || static_cast<size_t>(tile_idx) >= flow_graph.nodes.size()) return false;
+        const auto nd = flow_graph.nodes[static_cast<size_t>(tile_idx)];
+        std::string next_formula, err;
+        if (!FormulaTopologyExtractor::remove_stage(editor_text, flow_graph, nd, next_formula, err)) {
+            set_toast(err.empty() ? "CANNOT REMOVE STAGE" : err.c_str(), 1.8f);
+            return false;
+        }
+        if (!FormulaCompiler::compile(next_formula).valid) {
+            set_toast("REMOVE FAILED COMPILE AUDIT / KEPT PREV", 2.0f);
+            return false;
+        }
+        editor_text = next_formula;
+        cursor_pos = editor_text.size();
+        if (compile_and_apply_preserving_knobs(editor_text)) {
+            sync_topology_graph();
+            const int n_nodes = static_cast<int>(flow_graph.nodes.size());
+            flow_sel_idx = (n_nodes > 0) ? std::clamp(tile_idx - 1, 0, n_nodes - 1) : -1;
+            char msg[112]{};
+            std::snprintf(msg, sizeof(msg), "REMOVED STAGE: %s  (%d STAGES)", nd.title.c_str(), n_nodes);
+            set_toast(msg, 2.0f);
+            return true;
+        }
+        return false;
+    }
 
     void sync_topology_graph() {
         const uint32_t gen = store.generation();
-        if (flow_gen == gen && !flow_graph.empty()) return;
+        if (flow_gen == gen && flow_source_text == editor_text && !flow_graph.empty()) {
+            sync_bypass_flags();
+            return;
+        }
         flow_gen = gen;
+        const bool source_changed = (flow_source_text != editor_text) || flow_graph.empty();
+        if (!source_changed) {
+            sync_bypass_flags();
+            return;
+        }
+        flow_source_text = editor_text;
         const auto &prog = store.active();
         std::array<std::string, 6> vnames{};
         std::vector<int> active_vars;
@@ -164,6 +529,7 @@ struct AethelFormelPlug {
             }
         }
         flow_graph = FormulaTopologyExtractor::extract(editor_text, kIsFx, vnames);
+        sync_bypass_flags();
         flow_sel_idx = -1;
         flow_hover_idx = -1;
         xy_pad.clear_trail();
@@ -366,6 +732,11 @@ struct AethelFormelPlug {
         library = build_factory_formulas(kIsFx);
         auto disk = load_disk_formula_packs(kIsFx);
         for (auto &e : disk) library.push_back(std::move(e));
+        if (!kIsFx) {
+            fx_library = build_factory_formulas(true);
+            auto fx_disk = load_disk_formula_packs(true);
+            for (auto &e : fx_disk) fx_library.push_back(std::move(e));
+        }
     }
 
     void update_smooth_coeff() noexcept {
@@ -405,6 +776,8 @@ struct AethelFormelPlug {
 
     // Compile editor_text; if valid, hot-swap into audio engine & optionally snap newly bound defaults
     bool compile_and_apply(const std::string &src, bool snap_var_defaults, bool notify_host = false) {
+        bypassed_stmts.clear();
+        flow_source_text.clear();
         const CompiledFormula cf = store.publish(src);
         last_compile_ok = cf.valid;
         if (cf.valid) {
@@ -426,6 +799,7 @@ struct AethelFormelPlug {
                 }
             }
             scope_gen = 0; // force curve refresh
+            if (snap_var_defaults) state_dirty.store(true, std::memory_order_release);
             // Notify DAW host (Renoise/Bitwig/Reaper) so P1..P6 automation & LFO labels rename live!
             if (host && host_params && host_params->rescan) {
                 host_params->rescan(host, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT |
@@ -450,6 +824,7 @@ struct AethelFormelPlug {
             store_param_val(pid_OS_MODE, e.os_mode);
             snap_smoothed();
         }
+        state_dirty.store(true, std::memory_order_release); // Snap smoothers inside 18ms xfade -> ZERO preset sweep!
     }
 
     void set_toast(const char *msg, float dur = 1.6f) {
@@ -718,7 +1093,8 @@ inline bool fm_state_save(const clap_plugin_t *plugin, const clap_ostream_t *s) 
     st.routing = plug->shell_params.routing.load(std::memory_order_relaxed);
     st.is_fx   = kIsFx ? 1u : 0u;
     st.hq_2x   = plug->shell_params.hq_2x.load(std::memory_order_relaxed) ? 1u : 0u;
-    std::snprintf(st.formula, sizeof(st.formula), "%s", plug->store.active().source);
+    const char *save_src = !plug->editor_text.empty() ? plug->editor_text.c_str() : plug->store.active().source;
+    std::snprintf(st.formula, sizeof(st.formula), "%s", save_src);
     return s->write(s, &st, sizeof(st)) == static_cast<int64_t>(sizeof(st));
 }
 
@@ -925,13 +1301,122 @@ inline void draw_formel_stage(AethelFormelPlug *plug, CadCanvas &c, Rect stage, 
         c.fill_rect(left_box.x, left_box.y, left_box.w, left_box.h, p.bg);
         draw_view_tabs(left_box.x, left_box.y, panel_hdr_h);
         c.draw_hline(left_box.x, left_box.right(), left_box.y + panel_hdr_h, p.border);
-        c.draw_text(plug->r_tab_xy.right() + 10.0f, left_box.y + 6.0f,
-                    "MODULAR SIGNAL FLOW", 5.8f, p.text_sec, CadCanvas::Align::Left, 1.1f);
-        char mcnt[48]{};
-        std::snprintf(mcnt, sizeof(mcnt), "%zu STAGES  /  %d VARS",
-                      plug->flow_graph.nodes.size(), prog.num_vars);
-        c.draw_text(left_box.right() - 8.0f, left_box.y + 6.0f, mcnt, 5.4f,
-                    p.accent2, CadCanvas::Align::Right, 1.0f);
+
+        const bool has_sel = (plug->flow_sel_idx >= 0 &&
+                              static_cast<size_t>(plug->flow_sel_idx) < plug->flow_graph.nodes.size());
+        c.draw_text(plug->r_tab_xy.right() + 9.0f, left_box.y + 6.0f,
+                    has_sel ? "SIGNAL FLOW" : "MODULAR SIGNAL FLOW",
+                    5.7f, p.text_sec, CadCanvas::Align::Left, 1.1f);
+
+        // Clean Braun Atelier FLOW Header Action Keys: [<] [>] [SWAP V] [+ ADD] [BYP] [RM]
+        // (< / > glides cleanly through Serial A->B <-> Parallel A||B <-> Serial B->A with ZERO extra buttons!)
+        plug->r_btn_flow_left  = {};
+        plug->r_btn_flow_right = {};
+        plug->r_btn_flow_swap  = {};
+        plug->r_btn_flow_add   = {};
+        plug->r_btn_flow_byp   = {};
+        plug->r_btn_flow_rm    = {};
+        float fhdr_right = left_box.right();
+        if (has_sel) {
+            const auto &snd = plug->flow_graph.nodes[static_cast<size_t>(plug->flow_sel_idx)];
+            const bool can_rm = !snd.bypassed &&
+                FormulaTopologyExtractor::can_remove_stage(plug->editor_text, plug->flow_graph, snd);
+            const bool can_l = !snd.bypassed &&
+                FormulaTopologyExtractor::can_move_stage(plug->editor_text, plug->flow_graph, snd, -1);
+            const bool can_r = !snd.bypassed &&
+                FormulaTopologyExtractor::can_move_stage(plug->editor_text, plug->flow_graph, snd, +1);
+            const bool can_byp = snd.bypassable;
+            const bool can_add = !snd.bypassed;
+            const bool can_swap = (snd.source_stmt >= 0 && !snd.bypassed);
+
+            {
+                const float rw = 28.0f;
+                fhdr_right -= rw;
+                plug->r_btn_flow_rm = {fhdr_right, left_box.y, rw, panel_hdr_h};
+                const bool hov = can_rm && plug->r_btn_flow_rm.contains(plug->stage_hover_x, plug->stage_hover_y);
+                c.fill_rect(plug->r_btn_flow_rm.x, plug->r_btn_flow_rm.y + 1.0f, rw, panel_hdr_h - 1.0f,
+                            hov ? p.warn : p.panel);
+                c.draw_vline(plug->r_btn_flow_rm.x, left_box.y, left_box.y + panel_hdr_h, p.border);
+                c.draw_text(plug->r_btn_flow_rm.cx(), left_box.y + 6.0f, "RM", 5.3f,
+                            hov ? Color::hex(0xF6F7F9) : (can_rm ? p.text_pri : p.text_dim.with_alpha(95)),
+                            CadCanvas::Align::Center, 1.12f);
+            }
+            {
+                const float bw = snd.bypassed ? 48.0f : 36.0f;
+                fhdr_right -= bw;
+                plug->r_btn_flow_byp = {fhdr_right, left_box.y, bw, panel_hdr_h};
+                const bool hov = can_byp && plug->r_btn_flow_byp.contains(plug->stage_hover_x, plug->stage_hover_y);
+                const Color bbg = snd.bypassed ? p.warn : (hov ? p.panel_hov : p.panel);
+                const Color bfg = snd.bypassed ? Color::hex(0xF6F7F9)
+                                               : (can_byp ? p.text_pri : p.text_dim.with_alpha(95));
+                c.fill_rect(plug->r_btn_flow_byp.x, plug->r_btn_flow_byp.y + 1.0f, bw, panel_hdr_h - 1.0f, bbg);
+                c.draw_vline(plug->r_btn_flow_byp.x, left_box.y, left_box.y + panel_hdr_h, p.border);
+                c.draw_text(plug->r_btn_flow_byp.cx(), left_box.y + 6.0f,
+                            snd.bypassed ? "BYP ON" : "BYP", 5.3f, bfg, CadCanvas::Align::Center, 1.12f);
+            }
+            {
+                const float aw = 44.0f;
+                fhdr_right -= aw;
+                plug->r_btn_flow_add = {fhdr_right, left_box.y, aw, panel_hdr_h};
+                const bool hov = can_add && plug->r_btn_flow_add.contains(plug->stage_hover_x, plug->stage_hover_y);
+                const Color abg = hov ? p.accent : p.panel;
+                const Color afg = hov ? Color::hex(0xF6F7F9) : (can_add ? p.text_pri : p.text_dim.with_alpha(95));
+                c.fill_rect(plug->r_btn_flow_add.x, plug->r_btn_flow_add.y + 1.0f, aw, panel_hdr_h - 1.0f, abg);
+                c.draw_vline(plug->r_btn_flow_add.x, left_box.y, left_box.y + panel_hdr_h, p.border);
+                c.draw_text(plug->r_btn_flow_add.cx(), left_box.y + 6.0f,
+                            "+ ADD", 5.3f, afg, CadCanvas::Align::Center, 1.15f);
+            }
+            {
+                const float sw = 52.0f;
+                fhdr_right -= sw;
+                plug->r_btn_flow_swap = {fhdr_right, left_box.y, sw, panel_hdr_h};
+                const bool hov = can_swap && plug->r_btn_flow_swap.contains(plug->stage_hover_x, plug->stage_hover_y);
+                const Color sbg = can_swap ? (hov ? p.accent : p.accent2) : p.panel;
+                const Color sfg = can_swap
+                    ? ((p.bg.r > 128) ? Color::hex(0xF6F7F9) : Color::hex(0x0B0C0E))
+                    : p.text_dim.with_alpha(95);
+                c.fill_rect(plug->r_btn_flow_swap.x, plug->r_btn_flow_swap.y + 1.0f, sw, panel_hdr_h - 1.0f, sbg);
+                c.draw_vline(plug->r_btn_flow_swap.x, left_box.y, left_box.y + panel_hdr_h, p.border);
+                c.draw_text(plug->r_btn_flow_swap.cx(), left_box.y + 6.0f,
+                            "SWAP V", 5.3f, sfg, CadCanvas::Align::Center, 1.15f);
+            }
+            {
+                const float nw = 18.0f;
+                fhdr_right -= nw;
+                plug->r_btn_flow_right = {fhdr_right, left_box.y, nw, panel_hdr_h};
+                const bool hov_r = can_r && plug->r_btn_flow_right.contains(plug->stage_hover_x, plug->stage_hover_y);
+                c.fill_rect(plug->r_btn_flow_right.x, plug->r_btn_flow_right.y + 1.0f, nw, panel_hdr_h - 1.0f,
+                            hov_r ? p.accent : p.panel);
+                c.draw_vline(plug->r_btn_flow_right.x, left_box.y, left_box.y + panel_hdr_h, p.border);
+                c.draw_text(plug->r_btn_flow_right.cx(), left_box.y + 6.0f, ">", 5.5f,
+                            hov_r ? Color::hex(0xF6F7F9) : (can_r ? p.text_pri : p.text_dim.with_alpha(95)),
+                            CadCanvas::Align::Center, 1.15f);
+
+                fhdr_right -= nw;
+                plug->r_btn_flow_left = {fhdr_right, left_box.y, nw, panel_hdr_h};
+                const bool hov_l = can_l && plug->r_btn_flow_left.contains(plug->stage_hover_x, plug->stage_hover_y);
+                c.fill_rect(plug->r_btn_flow_left.x, plug->r_btn_flow_left.y + 1.0f, nw, panel_hdr_h - 1.0f,
+                            hov_l ? p.accent : p.panel);
+                c.draw_vline(plug->r_btn_flow_left.x, left_box.y, left_box.y + panel_hdr_h, p.border);
+                c.draw_text(plug->r_btn_flow_left.cx(), left_box.y + 6.0f, "<", 5.5f,
+                            hov_l ? Color::hex(0xF6F7F9) : (can_l ? p.text_pri : p.text_dim.with_alpha(95)),
+                            CadCanvas::Align::Center, 1.15f);
+            }
+        }
+
+        char mcnt[64]{};
+        if (!plug->bypassed_stmts.empty()) {
+            std::snprintf(mcnt, sizeof(mcnt), "%zu STAGES / %zu BYP",
+                          plug->flow_graph.nodes.size(), plug->bypassed_stmts.size());
+        } else {
+            std::snprintf(mcnt, sizeof(mcnt), "%zu STAGES / %d VARS",
+                          plug->flow_graph.nodes.size(), prog.num_vars);
+        }
+        const float title_end = plug->r_tab_xy.right() + (has_sel ? 76.0f : 126.0f);
+        if (fhdr_right - title_end > 82.0f) {
+            c.draw_text(fhdr_right - 8.0f, left_box.y + 6.0f, mcnt, 5.2f,
+                        plug->bypassed_stmts.empty() ? p.text_dim : p.warn, CadCanvas::Align::Right, 1.0f);
+        }
 
         const Rect flow_area{left_box.x + 1.0f, left_box.y + panel_hdr_h + 1.0f,
                              left_box.w - 2.0f, std::max(40.0f, left_box.h - panel_hdr_h - 2.0f)};
@@ -1061,7 +1546,13 @@ inline void draw_formel_stage(AethelFormelPlug *plug, CadCanvas &c, Rect stage, 
                plug->flow_sel_idx >= 0 &&
                static_cast<size_t>(plug->flow_sel_idx) < plug->flow_graph.nodes.size()) {
         const auto &nd = plug->flow_graph.nodes[static_cast<size_t>(plug->flow_sel_idx)];
-        st_line = std::string("MODULE: ") + nd.title + "  |  " + nd.expr_preview;
+        std::string hint;
+        if (nd.bypassed) hint = "  [BYP -> " + nd.bypass_fallback + "]";
+        else if (nd.swappable && nd.bypassable) hint = "  [SWAP V / + ADD / BYP / DBL-CLICK]";
+        else if (nd.source_stmt >= 0 && nd.bypassable) hint = "  [SWAP V / + ADD / BYP]";
+        else if (nd.source_stmt >= 0) hint = "  [SWAP V / + ADD]";
+        else hint = "  [+ ADD AFTER INPUT]";
+        st_line = std::string("STAGE: ") + nd.title + hint + "  |  " + nd.expr_preview;
     } else {
         st_line = plug->last_compile_status.empty() ? "OK / READY" : plug->last_compile_status;
         if (plug->last_compile_ok && !plug->active_notes.empty()) {
@@ -1123,19 +1614,55 @@ inline void draw_formel_stage(AethelFormelPlug *plug, CadCanvas &c, Rect stage, 
                          font_h, p.text_dim, 1.0f);
     }
 
+    // Highlight exact statement span in the DIN Mono terminal when hovering or clicking a FLOW tile!
+    size_t hl_start = 0, hl_end = 0;
+    bool hl_active = false;
+    bool hl_is_sel = false;
+    bool hl_is_byp = false;
+    if (plug->stage_view == AethelFormelPlug::StageView::Flow && !plug->editor_focused) {
+        const int hl_idx = (plug->flow_sel_idx >= 0) ? plug->flow_sel_idx : plug->flow_hover_idx;
+        if (hl_idx >= 0 && static_cast<size_t>(hl_idx) < plug->flow_graph.nodes.size()) {
+            const auto &nd = plug->flow_graph.nodes[static_cast<size_t>(hl_idx)];
+            if (nd.source_char_end > nd.source_char_start && nd.source_char_end <= src.size()) {
+                hl_start  = nd.source_char_start;
+                hl_end    = nd.source_char_end;
+                hl_active = true;
+                hl_is_sel = (plug->flow_sel_idx == hl_idx);
+                hl_is_byp = nd.bypassed;
+            }
+        }
+    }
+
     const size_t cur_clamped = std::min(plug->cursor_pos, src.size());
     bool cursor_drawn = false;
     for (size_t li = 0; li < lines.size(); ++li) {
         const float ly = ty0 + static_cast<float>(li) * line_step;
-        const std::string sub = src.substr(lines[li].start, lines[li].len);
+        const size_t l_start = lines[li].start;
+        const size_t l_end   = lines[li].start + lines[li].len;
+
+        if (hl_active) {
+            const size_t ov_a = std::max(l_start, hl_start);
+            const size_t ov_b = std::min(l_end, hl_end);
+            if (ov_a < ov_b) {
+                const float hx0 = tx0 + static_cast<float>(ov_a - l_start) * mono_step - 2.0f;
+                const float hw  = static_cast<float>(ov_b - ov_a) * mono_step + 4.0f;
+                const Color hc  = hl_is_byp ? p.warn : p.accent;
+                c.fill_rect(hx0, ly - 2.5f, hw, font_h + 5.0f, hc.with_alpha(hl_is_sel ? 44 : 24));
+                c.fill_rect(hx0, ly + font_h + 1.5f, hw, 1.5f, hc.with_alpha(hl_is_sel ? 225 : 130));
+                c.fill_rect(plug->r_editor_box.x + 2.0f, ly - 2.5f, 3.0f, font_h + 5.0f,
+                            hc.with_alpha(hl_is_sel ? 235 : 140));
+            }
+        }
+
+        const std::string sub = src.substr(l_start, lines[li].len);
         c.draw_text_mono(tx0, ly, sub.c_str(), font_h, p.text_pri, 1.15f);
 
         // Draw blinking vermilion caret when focused
         if (plug->editor_focused && !cursor_drawn &&
-            cur_clamped >= lines[li].start && cur_clamped <= lines[li].start + lines[li].len) {
+            cur_clamped >= l_start && cur_clamped <= l_end) {
             const bool blink_on = (std::fmod(time_sec, 0.9f) < 0.52f);
             if (blink_on) {
-                const std::string prefix = src.substr(lines[li].start, cur_clamped - lines[li].start);
+                const std::string prefix = src.substr(l_start, cur_clamped - l_start);
                 const float cx = tx0 + CadCanvas::measure_text_mono(prefix.c_str(), font_h) + 0.5f;
                 c.fill_rect(cx, ly - 1.5f, 1.8f, font_h + 3.0f, p.accent);
             }
@@ -1250,12 +1777,58 @@ inline bool handle_formel_stage_click(AethelFormelPlug *plug, float lx, float ly
         }
     }
 
-    // 2. Modular Signal-Flow Tile Selection (highlights bound dials/faders below!)
-    if (!right_btn && plug->stage_view == AethelFormelPlug::StageView::Flow) {
+    // 2. Modular Signal-Flow Header Action Keys ([SWAP V] / [+ ADD] / [BYPASS]) & Tile Interaction:
+    //    - Click [SWAP V] -> unified Category-Tab Dropdown (QUICK 1:1 swaps + spliceable Library formulas!)
+    //    - Click [+ ADD]  -> unified Category-Tab Dropdown (insert 1 flat FX stage after selected tile!)
+    //    - Double-Click swappable tile -> instant blind 1-click component cycle!
+    //    - Click [BYPASS] (or Right-Click bypassable tile) -> live zero-click Stage Bypass!
+    if (plug->stage_view == AethelFormelPlug::StageView::Flow) {
+        if (!right_btn && plug->flow_sel_idx >= 0) {
+            if (plug->r_btn_flow_left.w > 1.0f && plug->r_btn_flow_left.contains(lx, ly)) {
+                plug->editor_focused = false;
+                plug->reorder_stage(plug->flow_sel_idx, -1);
+                return true;
+            }
+            if (plug->r_btn_flow_right.w > 1.0f && plug->r_btn_flow_right.contains(lx, ly)) {
+                plug->editor_focused = false;
+                plug->reorder_stage(plug->flow_sel_idx, +1);
+                return true;
+            }
+            if (plug->r_btn_flow_swap.w > 1.0f && plug->r_btn_flow_swap.contains(lx, ly)) {
+                plug->editor_focused = false;
+                plug->open_stage_swap_picker(plug->flow_sel_idx);
+                return true;
+            }
+            if (plug->r_btn_flow_add.w > 1.0f && plug->r_btn_flow_add.contains(lx, ly)) {
+                plug->editor_focused = false;
+                plug->open_stage_add_picker(plug->flow_sel_idx);
+                return true;
+            }
+            if (plug->r_btn_flow_byp.w > 1.0f && plug->r_btn_flow_byp.contains(lx, ly)) {
+                plug->editor_focused = false;
+                plug->toggle_stage_bypass(plug->flow_sel_idx);
+                return true;
+            }
+            if (plug->r_btn_flow_rm.w > 1.0f && plug->r_btn_flow_rm.contains(lx, ly)) {
+                plug->editor_focused = false;
+                plug->remove_selected_stage(plug->flow_sel_idx);
+                return true;
+            }
+        }
         const int hit = plug->flow_graph.hit_test(lx, ly);
         if (hit >= 0) {
-            plug->flow_sel_idx = (plug->flow_sel_idx == hit) ? -1 : hit;
             plug->editor_focused = false;
+            if (right_btn) {
+                plug->flow_sel_idx = hit;
+                plug->toggle_stage_bypass(hit);
+                return true;
+            }
+            if (dbl && plug->flow_graph.nodes[static_cast<size_t>(hit)].swappable) {
+                plug->flow_sel_idx = hit;
+                plug->swap_stage_component(hit);
+                return true;
+            }
+            plug->flow_sel_idx = (plug->flow_sel_idx == hit) ? -1 : hit;
             return true;
         }
     }
@@ -1736,7 +2309,10 @@ inline clap_process_status fm_process(const clap_plugin_t *plugin, const clap_pr
     }
 
     const CompiledFormula &prog = plug->store.active();
-    plug->dsp.sync_program(plug->store.generation(), prog.num_delay_slots);
+    if (plug->dsp.sync_program(plug->store.generation(), prog.num_delay_slots)) {
+        // Snap parameter smoothers atomically inside the 18ms raised-cosine crossfade -> ZERO preset-switch sweep!
+        plug->snap_smoothed();
+    }
 
     // Feed DAW host transport tempo & beat timeline (CLAP transport -> BPM & BEAT built-ins!)
     if (process->transport) {

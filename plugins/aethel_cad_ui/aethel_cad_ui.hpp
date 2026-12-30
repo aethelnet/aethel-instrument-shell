@@ -4,9 +4,12 @@
 #include "aethel_dsp_shell.hpp"
 #include "aethel_preset_store.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -110,6 +113,13 @@ struct XyPadSpec {
 struct FactoryPreset {
     std::string name;
     std::vector<double> values; // indexed by param_id 0..param_count-1
+};
+
+struct PickerItem {
+    std::string category; // e.g. "QUICK", "CORE", "EQ", "DYN", "SPACE", "IMPORT"
+    std::string label;    // Primary uppercase title shown in dropdown row
+    std::string subtitle; // Compact right-aligned metadata (e.g. "2 VARS", "BUILTIN")
+    std::string payload;  // Action key or formula string returned to caller
 };
 
 struct MeterSnapshot {
@@ -221,7 +231,31 @@ public:
         if (persist) PresetStore::save_theme_pref(m_spec.catalog_id, m_light_theme);
     }
     [[nodiscard]] bool preset_menu_open() const noexcept { return m_preset_menu_open; }
-    void set_preset_menu_open(bool open) noexcept { m_preset_menu_open = open; }
+    void set_preset_menu_open(bool open) noexcept { m_preset_menu_open = open; if (open) m_picker_open = false; }
+    [[nodiscard]] bool picker_menu_open() const noexcept { return m_picker_open; }
+    void close_picker_menu() noexcept { m_picker_open = false; }
+    void open_picker_menu(std::string header,
+                          std::vector<PickerItem> items,
+                          std::string initial_cat,
+                          std::function<void(int, const PickerItem &)> on_pick,
+                          Rect anchor = {}) {
+        m_preset_menu_open = false;
+        m_picker_header = std::move(header);
+        m_picker_items = std::move(items);
+        m_picker_on_pick = std::move(on_pick);
+        m_picker_anchor = anchor;
+        m_picker_scroll = 0;
+        m_picker_cat = std::move(initial_cat);
+        // Validate initial category exists; fall back to ALL if empty/missing
+        if (!m_picker_cat.empty() && m_picker_cat != "ALL") {
+            bool found = false;
+            for (const auto &it : m_picker_items) {
+                if (it.category == m_picker_cat) { found = true; break; }
+            }
+            if (!found) m_picker_cat.clear();
+        }
+        m_picker_open = !m_picker_items.empty();
+    }
     void set_factory_presets(std::vector<FactoryPreset> presets) {
         m_spec.presets = std::move(presets);
         if (m_preset_idx >= total_preset_count()) m_preset_idx = std::max(0, total_preset_count() - 1);
@@ -243,6 +277,10 @@ public:
     }
 
     bool on_key_down(uint32_t key_code, char ascii_ch, bool ctrl, bool shift) {
+        if (key_code == Key_Escape) {
+            if (m_picker_open) { m_picker_open = false; return true; }
+            if (m_preset_menu_open) { m_preset_menu_open = false; return true; }
+        }
         if (m_cb.on_key_down) {
             return m_cb.on_key_down(key_code, ascii_ch, ctrl, shift);
         }
@@ -326,6 +364,8 @@ public:
 
         if (m_preset_menu_open) {
             draw_preset_menu();
+        } else if (m_picker_open) {
+            draw_picker_menu();
         }
 
         c.stroke_rect_sharp({0, 0, m_log_w, m_log_h}, p.border_hi);
@@ -339,7 +379,12 @@ public:
         m_hover_x = x;
         m_hover_y = y;
 
-        // 0a. Active CAD Preset Dropdown Menu intercepts clicks cleanly
+        // 0a. Active Contextual Picker or CAD Preset Dropdown intercepts clicks cleanly
+        if (m_picker_open) {
+            if (!right_button && handle_picker_menu_click(x, y)) return;
+            m_picker_open = false;
+            return;
+        }
         if (m_preset_menu_open) {
             if (!right_button && handle_preset_menu_click(x, y)) return;
             m_preset_menu_open = false;
@@ -576,6 +621,14 @@ public:
     void on_mouse_wheel(float phys_x, float phys_y, float delta_steps, bool shift_held) {
         const float x = phys_x / m_scale;
         const float y = phys_y / m_scale;
+        if (m_picker_open && picker_menu_rect().contains(x, y)) {
+            const int total = static_cast<int>(filtered_picker_indices().size());
+            const int max_vis = std::max(1, picker_menu_max_visible());
+            const int max_scroll = std::max(0, total - max_vis);
+            const int step = (total > 20) ? 3 : 1;
+            m_picker_scroll = std::clamp(m_picker_scroll + ((delta_steps > 0.0f) ? -step : step), 0, max_scroll);
+            return;
+        }
         if (m_preset_menu_open && preset_menu_rect().contains(x, y)) {
             const int total = static_cast<int>(filtered_preset_indices().size());
             const int max_vis = std::max(1, preset_menu_max_visible());
@@ -947,6 +1000,7 @@ private:
             return;
         }
         if (m_ub.pre_name.contains(x, y)) {
+            m_picker_open = false;
             m_preset_menu_open = !m_preset_menu_open;
             if (m_preset_menu_open) {
                 m_user_presets = PresetStore::load_user_presets(m_spec.catalog_id);
@@ -1653,7 +1707,238 @@ private:
         c.stroke_rect_sharp(mr, p.border_hi);
     }
 
+    // ------------------------------------------------------------------------
+    // Reusable Contextual Category-Tab Picker Menu (shares Braun Atelier CAD
+    // dropdown grammar for FLOW [SWAP] & [+ ADD] with ZERO duplicate UI chrome)
+    // ------------------------------------------------------------------------
+    int picker_menu_max_visible() const noexcept {
+        return std::clamp(static_cast<int>((m_log_h - 175.0f) / 22.0f), 4, 13);
+    }
+
+    std::vector<std::string> picker_category_tabs() const {
+        std::vector<std::string> cats;
+        for (const auto &it : m_picker_items) {
+            if (it.category.empty()) continue;
+            if (std::find(cats.begin(), cats.end(), it.category) == cats.end()) {
+                cats.push_back(it.category);
+            }
+        }
+        if (cats.size() < 2) return {};
+        cats.push_back("ALL");
+        return cats;
+    }
+
+    std::vector<int> filtered_picker_indices() const {
+        std::vector<int> out;
+        out.reserve(m_picker_items.size());
+        for (size_t i = 0; i < m_picker_items.size(); ++i) {
+            if (m_picker_cat.empty() || m_picker_cat == "ALL" || m_picker_items[i].category == m_picker_cat) {
+                out.push_back(static_cast<int>(i));
+            }
+        }
+        return out;
+    }
+
+    Rect picker_menu_rect() const noexcept {
+        constexpr float kRowH = 22.0f;
+        const auto tabs = picker_category_tabs();
+        const int tab_rows = tabs.empty() ? 0 : (tabs.size() > 8 ? 2 : 1);
+        const int filtered_n = static_cast<int>(filtered_picker_indices().size());
+        const int vis = std::min(std::max(1, filtered_n), picker_menu_max_visible());
+        const float w = std::min(516.0f, m_log_w - 24.0f);
+        const float h = kRowH * (static_cast<float>(vis) + 1.0f + static_cast<float>(tab_rows)) + 2.0f;
+        float x = (m_picker_anchor.w > 1.0f) ? (m_picker_anchor.right() - w) : (m_stage_rect.x + 12.0f);
+        float y = (m_picker_anchor.h > 1.0f) ? (m_picker_anchor.bottom() + 2.0f) : (m_stage_rect.y + 26.0f);
+        x = std::clamp(x, 12.0f, std::max(12.0f, m_log_w - w - 12.0f));
+        y = std::clamp(y, m_util_rect.bottom(), std::max(m_util_rect.bottom(), m_log_h - h - 8.0f));
+        return {x, y, w, h};
+    }
+
+    bool handle_picker_menu_click(float x, float y) {
+        const Rect mr = picker_menu_rect();
+        if (!mr.contains(x, y)) return false;
+        constexpr float kRowH = 22.0f;
+        float cur_y = mr.y + 1.0f;
+
+        // Row 0: Contextual Header Banner (click right-side [X] closes menu)
+        if (y >= cur_y && y < cur_y + kRowH) {
+            if (x >= mr.right() - 26.0f) { m_picker_open = false; }
+            return true;
+        }
+        cur_y += kRowH;
+
+        // Row 1 (+ optional Row 2): Category Tab Bar
+        const auto tabs = picker_category_tabs();
+        if (!tabs.empty()) {
+            const int tab_rows = (tabs.size() > 8) ? 2 : 1;
+            const size_t per_row = (tab_rows == 2) ? ((tabs.size() + 1u) / 2u) : tabs.size();
+            for (int r = 0; r < tab_rows; ++r) {
+                if (y >= cur_y && y < cur_y + kRowH) {
+                    const size_t start_i = static_cast<size_t>(r) * per_row;
+                    const size_t end_i = std::min(tabs.size(), start_i + per_row);
+                    const size_t cnt = std::max<size_t>(1, end_i - start_i);
+                    const float tw = (mr.w - 2.0f) / static_cast<float>(cnt);
+                    const size_t rel = static_cast<size_t>(std::clamp(static_cast<int>((x - (mr.x + 1.0f)) / tw),
+                                                                      0, static_cast<int>(cnt) - 1));
+                    const std::string &chosen = tabs[start_i + rel];
+                    m_picker_cat = (chosen == "ALL") ? "" : chosen;
+                    m_picker_scroll = 0;
+                    return true;
+                }
+                cur_y += kRowH;
+            }
+        }
+
+        const auto filtered = filtered_picker_indices();
+        const int total = static_cast<int>(filtered.size());
+        const int max_vis = picker_menu_max_visible();
+        const int max_scroll = std::max(0, total - max_vis);
+
+        if (total > max_vis && x >= mr.right() - 14.0f) {
+            const float list_h = std::max(1.0f, mr.bottom() - cur_y);
+            const float u = std::clamp((y - cur_y) / list_h, 0.0f, 1.0f);
+            m_picker_scroll = std::clamp(static_cast<int>(std::lround(u * static_cast<float>(max_scroll))), 0, max_scroll);
+            return true;
+        }
+
+        const int row = static_cast<int>((y - cur_y) / kRowH);
+        const int fidx = m_picker_scroll + row;
+        if (fidx >= 0 && fidx < total) {
+            const int orig_idx = filtered[static_cast<size_t>(fidx)];
+            const PickerItem picked = m_picker_items[static_cast<size_t>(orig_idx)];
+            auto cb = m_picker_on_pick;
+            m_picker_open = false;
+            if (cb) cb(orig_idx, picked);
+            return true;
+        }
+        return true;
+    }
+
+    void draw_picker_menu() {
+        auto &c = m_canvas;
+        const auto &p = m_pal;
+        const Rect mr = picker_menu_rect();
+        constexpr float kRowH = 22.0f;
+
+        c.fill_rect(mr.x + 4.0f, mr.y + 4.0f, mr.w, mr.h, Color::hex(0x000000, 110));
+        c.fill_rect(mr.x, mr.y, mr.w, mr.h, p.panel);
+
+        const auto tabs = picker_category_tabs();
+        const auto filtered = filtered_picker_indices();
+        const int total = static_cast<int>(filtered.size());
+        const int max_vis = picker_menu_max_visible();
+        const int vis = std::min(std::max(1, total), max_vis);
+        const bool has_sb = (total > max_vis);
+        const float sb_w = has_sb ? 12.0f : 0.0f;
+
+        float cur_y = mr.y + 1.0f;
+
+        // Row 0: Contextual Cyan Action Banner
+        const Rect hdr_r{mr.x + 1.0f, cur_y, mr.w - 2.0f, kRowH};
+        c.fill_rect(hdr_r.x, hdr_r.y, hdr_r.w, hdr_r.h, p.inv_bg);
+        c.fill_rect(hdr_r.x, hdr_r.y, 4.0f, hdr_r.h, p.accent2);
+        std::string htxt = m_picker_header;
+        const float max_hw = hdr_r.w - 92.0f;
+        while (htxt.size() > 8 && CadCanvas::measure_text(htxt.c_str(), 5.9f) > max_hw) htxt.pop_back();
+        c.draw_text(hdr_r.x + 11.0f, hdr_r.y + 7.5f, htxt.c_str(), 5.9f, p.inv_fg, CadCanvas::Align::Left, 1.15f);
+
+        char cnt_buf[32]{};
+        std::snprintf(cnt_buf, sizeof(cnt_buf), has_sb ? "%d ITEMS" : "%d", total);
+        c.draw_text(hdr_r.right() - 28.0f, hdr_r.y + 7.5f, cnt_buf, 5.4f, p.inv_fg.with_alpha(195), CadCanvas::Align::Right, 1.0f);
+        const Rect x_r{hdr_r.right() - 22.0f, hdr_r.y, 22.0f, kRowH};
+        const bool x_hov = x_r.contains(m_hover_x, m_hover_y);
+        if (x_hov) c.fill_rect(x_r.x, x_r.y, x_r.w, x_r.h, p.warn);
+        c.draw_vline(x_r.x, x_r.y, x_r.bottom(), p.border);
+        c.draw_text(x_r.cx(), x_r.y + 7.5f, "X", 6.0f, x_hov ? Color::hex(0xF6F7F9) : p.inv_fg,
+                    CadCanvas::Align::Center, 1.15f);
+        cur_y += kRowH;
+        c.draw_hline(mr.x, mr.right(), cur_y, p.border_hi);
+
+        // Category Filter Tab Bar (1 or 2 crisp rows)
+        if (!tabs.empty()) {
+            const int tab_rows = (tabs.size() > 8) ? 2 : 1;
+            const size_t per_row = (tab_rows == 2) ? ((tabs.size() + 1u) / 2u) : tabs.size();
+            for (int r = 0; r < tab_rows; ++r) {
+                const size_t start_i = static_cast<size_t>(r) * per_row;
+                const size_t end_i = std::min(tabs.size(), start_i + per_row);
+                const size_t cnt = std::max<size_t>(1, end_i - start_i);
+                const float tw = (mr.w - 2.0f) / static_cast<float>(cnt);
+                for (size_t ti = 0; ti < cnt; ++ti) {
+                    const std::string &tname = tabs[start_i + ti];
+                    const Rect tr{mr.x + 1.0f + static_cast<float>(ti) * tw, cur_y, tw, kRowH};
+                    const bool is_all = (tname == "ALL");
+                    const bool active = is_all ? (m_picker_cat.empty() || m_picker_cat == "ALL")
+                                               : (m_picker_cat == tname);
+                    const bool hov = tr.contains(m_hover_x, m_hover_y);
+                    c.fill_rect(tr.x, tr.y, tr.w, tr.h, active ? p.inv_bg : (hov ? p.panel_hov : p.bg));
+                    if (active) c.fill_rect(tr.x, tr.y, tr.w, 2.0f, (tname == "QUICK") ? p.accent2 : p.accent);
+                    if (ti > 0) c.draw_vline(tr.x, tr.y, tr.bottom(), p.border);
+                    c.draw_text(tr.cx(), tr.y + 7.5f, tname.c_str(), 5.6f,
+                                active ? p.inv_fg : (hov ? p.text_pri : p.text_sec),
+                                CadCanvas::Align::Center, active ? 1.15f : 1.0f);
+                }
+                cur_y += kRowH;
+                c.draw_hline(mr.x, mr.right(), cur_y, (r + 1 == tab_rows) ? p.border_hi : p.border);
+            }
+        }
+
+        const float list_top = cur_y;
+        const float row_w = mr.w - 2.0f - sb_w;
+        for (int r = 0; r < vis; ++r) {
+            const int fidx = m_picker_scroll + r;
+            if (fidx >= total) break;
+            const auto &it = m_picker_items[static_cast<size_t>(filtered[static_cast<size_t>(fidx)])];
+            const Rect rr{mr.x + 1.0f, list_top + r * kRowH, row_w, kRowH};
+            const bool is_hov = rr.contains(m_hover_x, m_hover_y);
+            const bool is_quick = (it.category == "QUICK");
+
+            if (is_hov) {
+                c.fill_rect(rr.x, rr.y, rr.w, rr.h, p.inv_bg);
+                c.fill_rect(rr.x, rr.y, 3.0f, rr.h, is_quick ? p.accent2 : p.accent);
+            }
+
+            const Rect tag_r{rr.x + 8.0f, rr.y + 4.0f, 54.0f, kRowH - 8.0f};
+            c.fill_rect(tag_r.x, tag_r.y, tag_r.w, tag_r.h,
+                        is_hov ? (is_quick ? p.accent2 : p.accent) : p.stage_bg);
+            const Color tag_fg = is_hov
+                ? ((is_quick && p.bg.r <= 128) ? Color::hex(0x0B0C0E) : Color::hex(0xF6F7F9))
+                : (is_quick ? p.accent : p.accent2);
+            c.draw_text(tag_r.cx(), rr.y + 7.5f, it.category.empty() ? "MOD" : it.category.c_str(), 5.3f,
+                        tag_fg, CadCanvas::Align::Center, 1.05f);
+
+            const float sub_w = it.subtitle.empty() ? 0.0f : (CadCanvas::measure_text(it.subtitle.c_str(), 5.2f) + 14.0f);
+            std::string lbl = it.label;
+            const float max_lw = std::max(80.0f, rr.w - (tag_r.right() - rr.x) - 18.0f - sub_w);
+            while (lbl.size() > 8 && CadCanvas::measure_text(lbl.c_str(), 6.2f) > max_lw) lbl.pop_back();
+            c.draw_text(tag_r.right() + 10.0f, rr.y + 7.5f, lbl.c_str(), 6.2f,
+                        is_hov ? p.inv_fg : p.text_pri, CadCanvas::Align::Left, is_hov ? 1.15f : 1.0f);
+
+            if (!it.subtitle.empty()) {
+                c.draw_text(rr.right() - 8.0f, rr.y + 8.0f, it.subtitle.c_str(), 5.2f,
+                            is_hov ? p.inv_fg.with_alpha(195) : p.text_dim, CadCanvas::Align::Right, 0.95f);
+            }
+            if (r + 1 < vis) c.draw_hline(rr.x, rr.right(), rr.bottom() - 1.0f, p.border.with_alpha(120));
+        }
+
+        if (has_sb) {
+            const float sb_h = static_cast<float>(vis) * kRowH;
+            const Rect sb_r{mr.right() - sb_w - 1.0f, list_top, sb_w, sb_h};
+            c.fill_rect(sb_r.x, sb_r.y, sb_r.w, sb_r.h, p.stage_bg);
+            c.draw_vline(sb_r.x, sb_r.y, sb_r.bottom(), p.border);
+            const float thumb_h = std::max(24.0f, sb_h * (static_cast<float>(vis) / static_cast<float>(total)));
+            const float max_scroll = static_cast<float>(std::max(1, total - max_vis));
+            const float thumb_y = sb_r.y + (sb_h - thumb_h) * (static_cast<float>(m_picker_scroll) / max_scroll);
+            c.fill_rect(sb_r.x + 2.0f, thumb_y + 1.0f, sb_w - 4.0f, thumb_h - 2.0f, p.accent2);
+        }
+
+        c.stroke_rect_sharp(mr, p.accent2);
+    }
+
     void build_hover_tooltip(char *buf, size_t sz) const noexcept {
+        if (m_picker_open) {
+            std::snprintf(buf, sz, "COMPONENT PICKER  /  CLICK MODULE OR FORMULA TO SPLICE  /  WHEEL: SCROLL  /  ESC: CLOSE");
+            return;
+        }
         if (m_preset_menu_open) {
             std::snprintf(buf, sz, "PRESET BROWSER  /  CLICK TO LOAD  /  + SAVE TO DISK  /  X TO DELETE");
             return;
@@ -1758,6 +2043,13 @@ private:
     int m_preset_scroll{0};
     std::string m_preset_cat_filter;
     std::vector<UserPresetEntry> m_user_presets;
+    bool m_picker_open{false};
+    int m_picker_scroll{0};
+    std::string m_picker_header;
+    std::string m_picker_cat;
+    Rect m_picker_anchor{};
+    std::vector<PickerItem> m_picker_items;
+    std::function<void(int, const PickerItem &)> m_picker_on_pick;
     int m_active_slot{0};
     std::vector<double> m_slot_a;
     std::vector<double> m_slot_b;

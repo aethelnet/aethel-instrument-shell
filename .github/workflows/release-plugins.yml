@@ -1,4 +1,4 @@
-name: Cross-Platform DAW Plugin Suite Release (P01-P07 + S01-S03)
+name: Cross-Platform DAW Plugin Suite Release (P01-P07 + S01-S03 + X01 FORMEL)
 
 on:
   push:
@@ -29,7 +29,7 @@ jobs:
           git clone --depth 1 https://github.com/free-audio/clap-wrapper.git third_party/clap-wrapper
           git clone --depth 1 --branch v3.8.0_build_66 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git third_party/vst3sdk
 
-      - name: Run DSP & Parameter Matrix Verification (All 12 Suites)
+      - name: Run DSP & Parameter Matrix Verification (All 13 Suites)
         run: |
           g++ -O2 -std=c++20 -Iinclude -I. tests/test_dsp_shell.cpp -o test_dsp_shell && ./test_dsp_shell
           g++ -O2 -std=c++20 -Iinclude -I. tests/test_liquid_ode_plugin.cpp -o test_liquid_ode_plugin && ./test_liquid_ode_plugin
@@ -52,12 +52,12 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-linux-plugins \
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 aethel_ode_comp_all aethel_ode_comp_lv2 aethel_karplus_all aethel_karplus_lv2 aethel_transient_all aethel_transient_lv2 aethel_glassfm_all aethel_glassfm_lv2 aethel_koerper_all aethel_koerper_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 aethel_ode_comp_all aethel_ode_comp_lv2 aethel_karplus_all aethel_karplus_lv2 aethel_transient_all aethel_transient_lv2 aethel_glassfm_all aethel_glassfm_lv2 aethel_koerper_all aethel_koerper_lv2 aethel_formel_all aethel_formel_lv2 aethel_formel_fx_all aethel_formel_fx_lv2 --parallel
 
       - name: Package Linux Release ZIPs
         run: |
           ASSETS="build-linux-plugins/plugins/assets"
-          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2" "Aethel-PREP|Aethel PREP|aethel_prep.lv2" "Aethel-ODE-COMP|Aethel ODE COMP|aethel_ode_comp.lv2" "Aethel-KARPLUS|Aethel KARPLUS|aethel_karplus.lv2" "Aethel-TRANSIENT|Aethel TRANSIENT|aethel_transient.lv2" "Aethel-GLASS-FM|Aethel GLASS FM|aethel_glassfm.lv2" "Aethel-KOERPER|Aethel KOERPER|aethel_koerper.lv2"; do
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2" "Aethel-PREP|Aethel PREP|aethel_prep.lv2" "Aethel-ODE-COMP|Aethel ODE COMP|aethel_ode_comp.lv2" "Aethel-KARPLUS|Aethel KARPLUS|aethel_karplus.lv2" "Aethel-TRANSIENT|Aethel TRANSIENT|aethel_transient.lv2" "Aethel-GLASS-FM|Aethel GLASS FM|aethel_glassfm.lv2" "Aethel-KOERPER|Aethel KOERPER|aethel_koerper.lv2" "Aethel-FORMEL|Aethel FORMEL|aethel_formel.lv2" "Aethel-FORMEL-FX|Aethel FORMEL FX|aethel_formel_fx.lv2"; do
             IFS="|" read -r slug prod lv2 <<< "$pair"
             STAGE="dist/${slug}-Linux-x64"
             mkdir -p "$STAGE/VST3" "$STAGE/CLAP" "$STAGE/LV2"
@@ -65,7 +65,7 @@ jobs:
             cp "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
             cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
             cat <<EOF > "$STAGE/README_INSTALL.txt"
-          ${prod} v1.2 — Linux x64 (VST3 / CLAP / LV2)
+          ${prod} v1.3 — Linux x64 (VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -73,6 +73,19 @@ jobs:
           - CLAP -> copy "CLAP/${prod}.clap" to ~/.clap/
           - LV2  -> copy "LV2/${lv2}" to ~/.lv2/
           EOF
+            if [ "$slug" = "Aethel-FORMEL" ] || [ "$slug" = "Aethel-FORMEL-FX" ]; then
+              mkdir -p "$STAGE/Formelsammlung/imports"
+              cp docs/formulas/*.aethel docs/formulas/FORMEL_DSL.md docs/formulas/AGENTS.md "$STAGE/Formelsammlung/"
+              cp docs/formulas/imports/* "$STAGE/Formelsammlung/imports/"
+              cat <<EOF >> "$STAGE/README_INSTALL.txt"
+
+          OPTIONAL FORMELSAMMLUNG (106+ OPEN FORMULAS + Pd/Max/SC/Csound IMPORTS):
+          - Copy the contents of "Formelsammlung/" into:
+            ~/.config/aethel-audio/formulas/
+          - Click [RESCAN] inside the plugin to load all packs & sample patches.
+          - Paste any .pd / .maxpat / .gendsp / .scd / .csd file straight via [PASTE] (Ctrl+V).
+          EOF
+            fi
             (cd dist && zip -r "${slug}-Linux-x64.zip" "${slug}-Linux-x64")
           done
 
@@ -108,7 +121,7 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON `
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-win-plugins --config Release `
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 aethel_ode_comp_all aethel_ode_comp_lv2 aethel_karplus_all aethel_karplus_lv2 aethel_transient_all aethel_transient_lv2 aethel_glassfm_all aethel_glassfm_lv2 aethel_koerper_all aethel_koerper_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 aethel_ode_comp_all aethel_ode_comp_lv2 aethel_karplus_all aethel_karplus_lv2 aethel_transient_all aethel_transient_lv2 aethel_glassfm_all aethel_glassfm_lv2 aethel_koerper_all aethel_koerper_lv2 aethel_formel_all aethel_formel_lv2 aethel_formel_fx_all aethel_formel_fx_lv2 --parallel
 
       - name: Package Windows Release ZIPs
         run: |
@@ -122,7 +135,9 @@ jobs:
             @{ slug = "Aethel-KARPLUS";    prod = "Aethel KARPLUS";    lv2 = "aethel_karplus.lv2" },
             @{ slug = "Aethel-TRANSIENT";  prod = "Aethel TRANSIENT";  lv2 = "aethel_transient.lv2" },
             @{ slug = "Aethel-GLASS-FM";   prod = "Aethel GLASS FM";   lv2 = "aethel_glassfm.lv2" },
-            @{ slug = "Aethel-KOERPER";    prod = "Aethel KOERPER";    lv2 = "aethel_koerper.lv2" }
+            @{ slug = "Aethel-KOERPER";    prod = "Aethel KOERPER";    lv2 = "aethel_koerper.lv2" },
+            @{ slug = "Aethel-FORMEL";     prod = "Aethel FORMEL";     lv2 = "aethel_formel.lv2" },
+            @{ slug = "Aethel-FORMEL-FX";  prod = "Aethel FORMEL FX";  lv2 = "aethel_formel_fx.lv2" }
           )
           foreach ($p in $pairs) {
             $stage = "dist\$($p.slug)-Windows-x64"
@@ -134,7 +149,7 @@ jobs:
             $lv2 = Get-ChildItem -Path "build-win-plugins\plugins\assets" -Recurse -Directory -Filter $p.lv2 | Select-Object -First 1
             Copy-Item -Recurse $lv2.FullName "$stage\LV2\"
             @"
-          $($p.prod) v1.2 — Windows x64 (VST3 / CLAP / LV2)
+          $($p.prod) v1.3 — Windows x64 (VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -142,6 +157,19 @@ jobs:
           - CLAP -> copy "CLAP\$($p.prod).clap" to C:\Program Files\Common Files\CLAP\
           - LV2  -> copy "LV2\$($p.lv2)" to C:\Program Files\Common Files\LV2\
           "@ | Set-Content -Path "$stage\README_INSTALL.txt" -Encoding UTF8
+            if ($p.slug -eq "Aethel-FORMEL" -or $p.slug -eq "Aethel-FORMEL-FX") {
+              New-Item -ItemType Directory -Force -Path "$stage\Formelsammlung\imports" | Out-Null
+              Copy-Item "docs\formulas\*.aethel", "docs\formulas\FORMEL_DSL.md", "docs\formulas\AGENTS.md" "$stage\Formelsammlung\"
+              Copy-Item "docs\formulas\imports\*" "$stage\Formelsammlung\imports\"
+              @"
+
+          OPTIONAL FORMELSAMMLUNG (106+ OPEN FORMULAS + Pd/Max/SC/Csound IMPORTS):
+          - Copy the contents of "Formelsammlung\" into:
+            %APPDATA%\AethelAudio\formulas\
+          - Click [RESCAN] inside the plugin to load all packs & sample patches.
+          - Paste any .pd / .maxpat / .gendsp / .scd / .csd file straight via [PASTE] (Ctrl+V).
+          "@ | Add-Content -Path "$stage\README_INSTALL.txt" -Encoding UTF8
+            }
             Compress-Archive -Path $stage -DestinationPath "dist\$($p.slug)-Windows-x64.zip" -Force
           }
 
@@ -165,7 +193,7 @@ jobs:
           git clone --depth 1 --branch v3.8.0_build_66 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git third_party/vst3sdk
           git clone --depth 1 --branch AudioUnitSDK-1.1.0 https://github.com/apple/AudioUnitSDK.git third_party/AudioUnitSDK
 
-      - name: Run DSP & Parameter Matrix Verification (All 12 Suites)
+      - name: Run DSP & Parameter Matrix Verification (All 13 Suites)
         run: |
           clang++ -O2 -std=c++20 -Iinclude -I. tests/test_dsp_shell.cpp -o test_dsp_shell && ./test_dsp_shell
           clang++ -O2 -std=c++20 -Iinclude -I. tests/test_liquid_ode_plugin.cpp -o test_liquid_ode_plugin && ./test_liquid_ode_plugin
@@ -190,13 +218,13 @@ jobs:
             -DAUDIO_CORE_BUILD_CLAP_PLUGIN=ON \
             -DBUILD_STANDALONE_PLUGINS=ON
           cmake --build build-mac-plugins \
-            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 aethel_ode_comp_all aethel_ode_comp_lv2 aethel_karplus_all aethel_karplus_lv2 aethel_transient_all aethel_transient_lv2 aethel_glassfm_all aethel_glassfm_lv2 aethel_koerper_all aethel_koerper_lv2 --parallel
+            --target aethel_liquid_ode_all aethel_liquid_ode_lv2 aethel_resonanz_all aethel_resonanz_lv2 aethel_zerfall_all aethel_zerfall_lv2 aethel_meter_all aethel_meter_lv2 aethel_prep_all aethel_prep_lv2 aethel_ode_comp_all aethel_ode_comp_lv2 aethel_karplus_all aethel_karplus_lv2 aethel_transient_all aethel_transient_lv2 aethel_glassfm_all aethel_glassfm_lv2 aethel_koerper_all aethel_koerper_lv2 aethel_formel_all aethel_formel_lv2 aethel_formel_fx_all aethel_formel_fx_lv2 --parallel
 
       - name: Ad-Hoc Sign & Package macOS Universal Release ZIPs
         run: |
           ASSETS="build-mac-plugins/plugins/assets"
           ls -la "$ASSETS"
-          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2" "Aethel-PREP|Aethel PREP|aethel_prep.lv2" "Aethel-ODE-COMP|Aethel ODE COMP|aethel_ode_comp.lv2" "Aethel-KARPLUS|Aethel KARPLUS|aethel_karplus.lv2" "Aethel-TRANSIENT|Aethel TRANSIENT|aethel_transient.lv2" "Aethel-GLASS-FM|Aethel GLASS FM|aethel_glassfm.lv2" "Aethel-KOERPER|Aethel KOERPER|aethel_koerper.lv2"; do
+          for pair in "Aethel-Liquid-ODE|Aethel Liquid ODE|aethel_liquid_ode.lv2" "Aethel-RESONANZ|Aethel RESONANZ|aethel_resonanz.lv2" "Aethel-ZERFALL|Aethel ZERFALL|aethel_zerfall.lv2" "Aethel-METER|Aethel METER|aethel_meter.lv2" "Aethel-PREP|Aethel PREP|aethel_prep.lv2" "Aethel-ODE-COMP|Aethel ODE COMP|aethel_ode_comp.lv2" "Aethel-KARPLUS|Aethel KARPLUS|aethel_karplus.lv2" "Aethel-TRANSIENT|Aethel TRANSIENT|aethel_transient.lv2" "Aethel-GLASS-FM|Aethel GLASS FM|aethel_glassfm.lv2" "Aethel-KOERPER|Aethel KOERPER|aethel_koerper.lv2" "Aethel-FORMEL|Aethel FORMEL|aethel_formel.lv2" "Aethel-FORMEL-FX|Aethel FORMEL FX|aethel_formel_fx.lv2"; do
             IFS="|" read -r slug prod lv2 <<< "$pair"
             for ext in component vst3 clap; do
               if [ -e "$ASSETS/${prod}.${ext}" ]; then
@@ -215,7 +243,7 @@ jobs:
             [ -e "$ASSETS/${prod}.clap" ]      && cp -r "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
             [ -e "$ASSETS/${lv2}" ]            && cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
             cat <<EOF > "$STAGE/README_INSTALL.txt"
-          ${prod} v1.2 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
+          ${prod} v1.3 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -230,6 +258,19 @@ jobs:
                       ~/Library/Audio/Plug-Ins/VST3/"${prod}.vst3" \\
                       ~/Library/Audio/Plug-Ins/CLAP/"${prod}.clap"
           EOF
+            if [ "$slug" = "Aethel-FORMEL" ] || [ "$slug" = "Aethel-FORMEL-FX" ]; then
+              mkdir -p "$STAGE/Formelsammlung/imports"
+              cp docs/formulas/*.aethel docs/formulas/FORMEL_DSL.md docs/formulas/AGENTS.md "$STAGE/Formelsammlung/"
+              cp docs/formulas/imports/* "$STAGE/Formelsammlung/imports/"
+              cat <<EOF >> "$STAGE/README_INSTALL.txt"
+
+          OPTIONAL FORMELSAMMLUNG (106+ OPEN FORMULAS + Pd/Max/SC/Csound IMPORTS):
+          - Copy the contents of "Formelsammlung/" into:
+            ~/Library/Application Support/AethelAudio/formulas/
+          - Click [RESCAN] inside the plugin to load all packs & sample patches.
+          - Paste any .pd / .maxpat / .gendsp / .scd / .csd file straight via [PASTE] (Cmd+V).
+          EOF
+            fi
             (cd dist && zip -r "${slug}-macOS-Universal.zip" "${slug}-macOS-Universal")
           done
 
@@ -246,21 +287,22 @@ jobs:
         with:
           path: artifacts
 
-      - name: Assemble Public Free Release (7 Essentials) & Private Paid Flagships (P03+P06+S03)
+      - name: Assemble Public Free Release (9 Free Plugins incl. FORMEL & FORMEL FX) & Private Paid Flagships (P03+P06+S03)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           shopt -s nullglob
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
           mkdir -p public-release paid-store
-          for slug in Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM; do
+          FREE_SLUGS=(Aethel-FORMEL Aethel-FORMEL-FX Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM)
+          for slug in "${FREE_SLUGS[@]}"; do
             files=(artifacts/*/${slug}-*.zip)
             if [ ${#files[@]} -gt 0 ]; then
               cp "${files[@]}" public-release/
             fi
           done
           (cd public-release && zip -r Aethel-Lab-Free-Suite-All-Platforms.zip *-Linux-x64.zip *-Windows-x64.zip)
-          for slug in Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM; do
+          for slug in "${FREE_SLUGS[@]}"; do
             (cd public-release && pfiles=(${slug}-Linux-x64.zip ${slug}-Windows-x64.zip) && [ ${#pfiles[@]} -gt 0 ] && zip -r "${slug}-All-Platforms.zip" "${pfiles[@]}")
           done
           for slug in Aethel-ZERFALL Aethel-ODE-COMP Aethel-KOERPER; do
@@ -270,10 +312,24 @@ jobs:
               (cd paid-store && zip -r "${slug}-All-Platforms.zip" ${slug}-*.zip)
             fi
           done
+          # Hard guardrail: Paid plugins (ZERFALL, ODE COMP, KOERPER) must NEVER enter public-release
+          if ls public-release/*ZERFALL* public-release/*ODE-COMP* public-release/*KOERPER* 2>/dev/null; then
+            echo "ERROR: Paid plugin leaked into public-release!" >&2
+            exit 1
+          fi
           gh release create "$TAG" public-release/*.zip \
             --repo "${{ github.repository }}" \
-            --title "Aethel Lab Free Suite $TAG — 7 Free Berlin DSP Plugins (PREP, TRANSIENT, METER, GLASS FM, KARPLUS, Liquid ODE, RESONANZ)" \
-            --notes "Free & DRM-free release ($TAG): 7 precision Berlin DSP plugins (VST3 / CLAP / LV2 for Windows x64 & Linux x64, plus macOS Universal AUv2/VST3/CLAP/LV2 attached asynchronously) — includes Win32 offscreen DIBSection BitBlt flicker fix (Windows 11 / Ableton Live 12), Linux X11 NoExpose CPU fix, CAD Baukasten v3 & upgraded DIN typography." \
+            --title "Aethel Lab Free Suite $TAG — X01 Aethel FORMEL & FORMEL FX + 7 Berlin DSP Plugins" \
+            --notes "Free & DRM-free release ($TAG) for Windows x64 & Linux x64 (VST3 / CLAP / LV2, plus macOS Universal AUv2/VST3/CLAP/LV2 attached asynchronously).
+
+          NEW IN $TAG: X01 Aethel FORMEL (8-Voice Polyphonic Math Synth) & Aethel FORMEL FX (Stereo Math DSP Effect) — now 100% Free!
+          - Type or edit equations in real time with ADAA & 1x/2x/4x/8x Polyphase Halfband anti-aliasing and auto-mapped Braun precision dials.
+          - Modular FLOW view: auto-parses equations into a visual signal-flow rack with 3-state spatial routing (< / > slides serial A->B through true parallel A||B to B->A), unified contextual [SWAP] & [+ ADD] stage splicer, [BYP], and [RM].
+          - 4-Format DSP Patch Importer: paste or drop Pure Data (.pd), Max/MSP & gen~ (.maxpat / .gendsp / clipboard JSON), SuperCollider (.scd), and Csound (.csd / .orc) patches directly into playable FLOW stages & dials.
+          - Bundled Formelsammlung inside both FORMEL ZIPs: 106+ open .aethel formulas, FORMEL_DSL.md, AGENTS.md, and 6 starter Pd/Max/SC/Csound import patches.
+
+          ALSO INCLUDED (9 Free Plugins Total):
+          Aethel FORMEL, Aethel FORMEL FX, Aethel PREP, Aethel TRANSIENT, Aethel METER, Aethel GLASS FM, Aethel KARPLUS, Aethel Liquid ODE, and Aethel RESONANZ." \
             --latest || gh release upload "$TAG" public-release/*.zip --repo "${{ github.repository }}" --clobber
 
       - name: Upload Paid Flagship Store Packages (Workflow Artifact Only — Not Public Release)
@@ -298,7 +354,11 @@ jobs:
         run: |
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
           mkdir -p mac-public
-          for slug in Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM; do
+          for slug in Aethel-FORMEL Aethel-FORMEL-FX Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM; do
             cp "mac-artifacts/${slug}-macOS-Universal.zip" mac-public/
           done
+          if ls mac-public/*ZERFALL* mac-public/*ODE-COMP* mac-public/*KOERPER* 2>/dev/null; then
+            echo "ERROR: Paid plugin leaked into mac-public!" >&2
+            exit 1
+          fi
           gh release upload "$TAG" mac-public/*.zip --repo "${{ github.repository }}" --clobber
