@@ -1,8 +1,10 @@
 #include "plugins/aethel_ode_comp/aethel_ode_comp_dsp.hpp"
 #include "plugins/aethel_cad_ui/aethel_dsp_shell.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <vector>
 

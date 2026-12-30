@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef AETHEL_FORMEL_IS_FX
@@ -1715,6 +1717,57 @@ inline void apply_formel_xy_at(AethelFormelPlug *plug, float lx, float ly, bool 
     xy.push_trail(nnx, nny);
 }
 
+inline bool apply_pasted_or_dropped_input(AethelFormelPlug *plug, const std::string &raw, bool insert_at_cursor) {
+    if (!plug || raw.empty()) return false;
+    const auto imp = import_from_text_or_file(raw, kIsFx);
+    if (imp.handled) {
+        if (imp.saved_to_user_dir) plug->refresh_ui_presets();
+        if (imp.ok) {
+            if (imp.is_native_aethel && !imp.aethel_entry.formula.empty()) {
+                plug->load_formula_entry(imp.aethel_entry, false);
+                plug->editor_focused = false;
+                plug->stage_view = AethelFormelPlug::StageView::Flow;
+                plug->flow_gen = 0;
+                plug->set_toast(imp.summary.c_str(), 2.8f);
+                return true;
+            }
+            plug->editor_text = imp.formula;
+            plug->cursor_pos = plug->editor_text.size();
+            plug->active_name = imp.title;
+            plug->active_notes = imp.notes;
+            plug->editor_focused = false;
+            plug->stage_view = AethelFormelPlug::StageView::Flow; // Reveal clean structured modular rack!
+            plug->flow_gen = 0;
+            if (plug->compile_and_apply(plug->editor_text, true, true)) {
+                plug->set_toast(imp.summary.c_str(), 2.8f);
+            } else {
+                plug->set_toast("IMPORT COMPILE ERROR — EDIT IN TERMINAL", 2.4f);
+            }
+            return true;
+        }
+        plug->set_toast(imp.summary.c_str(), 2.4f);
+        return true;
+    }
+    if (insert_at_cursor) {
+        plug->cursor_pos = std::min(plug->cursor_pos, plug->editor_text.size());
+        plug->editor_text.insert(plug->cursor_pos, raw);
+        plug->cursor_pos += raw.size();
+        plug->flow_gen = 0;
+        if (plug->compile_and_apply(plug->editor_text, true, true)) {
+            plug->set_toast("PASTED & COMPILED");
+        }
+    } else {
+        plug->editor_text = raw;
+        plug->cursor_pos = plug->editor_text.size();
+        plug->editor_focused = true;
+        plug->flow_gen = 0;
+        if (plug->compile_and_apply(plug->editor_text, true, true)) {
+            plug->set_toast("PASTED & COMPILED FROM CLIPBOARD");
+        }
+    }
+    return true;
+}
+
 inline bool handle_formel_stage_click(AethelFormelPlug *plug, float lx, float ly, Rect, bool shift, bool right_btn, bool dbl) {
     // 0. Stage View Switcher Tabs ([FLOW | SCOPE | XY])
     if (!right_btn) {
@@ -1837,29 +1890,7 @@ inline bool handle_formel_stage_click(AethelFormelPlug *plug, float lx, float ly
     if (plug->r_btn_paste.contains(lx, ly)) {
         std::string clip = read_clipboard_text();
         if (!clip.empty()) {
-            const auto imp = AethelPatchImporter::detect_and_transpile(clip, kIsFx);
-            if (imp.format != PatchFormat::NativeFormel && imp.ok) {
-                plug->editor_text = imp.formel_code;
-                plug->cursor_pos = plug->editor_text.size();
-                plug->active_name = imp.title;
-                plug->active_notes = imp.notes;
-                plug->editor_focused = false;
-                plug->stage_view = AethelFormelPlug::StageView::Flow; // Reveal clean structured modular rack!
-                plug->flow_gen = 0;
-                if (plug->compile_and_apply(plug->editor_text, true, true)) {
-                    plug->set_toast(imp.summary.c_str(), 2.8f);
-                } else {
-                    plug->set_toast("IMPORT COMPILE ERROR — EDIT IN TERMINAL", 2.4f);
-                }
-            } else {
-                plug->editor_text = clip;
-                plug->cursor_pos = plug->editor_text.size();
-                plug->editor_focused = true;
-                plug->flow_gen = 0;
-                if (plug->compile_and_apply(plug->editor_text, true, true)) {
-                    plug->set_toast("PASTED & COMPILED FROM CLIPBOARD");
-                }
-            }
+            apply_pasted_or_dropped_input(plug, clip, false);
         } else {
             plug->set_toast("CLIPBOARD EMPTY");
         }
@@ -1944,21 +1975,7 @@ inline bool handle_formel_key(AethelFormelPlug *plug, uint32_t kc, char ch, bool
         if (ch == 'v') {
             std::string clip = read_clipboard_text();
             if (!clip.empty()) {
-                const auto imp = AethelPatchImporter::detect_and_transpile(clip, kIsFx);
-                if (imp.format != PatchFormat::NativeFormel && imp.ok) {
-                    s = imp.formel_code;
-                    plug->cursor_pos = s.size();
-                    plug->active_name = imp.title;
-                    plug->active_notes = imp.notes;
-                    plug->stage_view = AethelFormelPlug::StageView::Flow;
-                    plug->flow_gen = 0;
-                    if (plug->compile_and_apply(s, true, true)) plug->set_toast(imp.summary.c_str(), 2.8f);
-                } else {
-                    s.insert(plug->cursor_pos, clip);
-                    plug->cursor_pos += clip.size();
-                    plug->flow_gen = 0;
-                    if (plug->compile_and_apply(s, true, true)) plug->set_toast("PASTED & COMPILED");
-                }
+                apply_pasted_or_dropped_input(plug, clip, true);
             }
             return true;
         }
@@ -2147,6 +2164,9 @@ inline std::unique_ptr<AethelCadUi> build_formel_ui(AethelFormelPlug *plug) {
     };
     cb.on_key_down = [plug](uint32_t kc, char ch, bool ctrl, bool sh) {
         return handle_formel_key(plug, kc, ch, ctrl, sh);
+    };
+    cb.on_file_drop = [plug](const std::string &path) {
+        return apply_pasted_or_dropped_input(plug, path, false);
     };
     cb.on_preset_loaded = [plug](int idx) {
         if (idx >= 0 && static_cast<size_t>(idx) < plug->library.size()) {

@@ -1918,7 +1918,7 @@ inline std::vector<FormelEntry> load_formula_packs_from_dir(const std::filesyste
         for (const auto &de : fs::directory_iterator(fdir, ec)) {
             if (!de.is_regular_file(ec)) continue;
             const std::string ext = importer_detail::to_lower(de.path().extension().string());
-            if (ext == ".pd" || ext == ".scd" || ext == ".gendsp" || ext == ".maxpat" || ext == ".csd") {
+            if (ext == ".pd" || ext == ".scd" || ext == ".gendsp" || ext == ".maxpat" || ext == ".csd" || ext == ".orc") {
                 foreign.push_back(de.path());
             }
         }
@@ -2065,6 +2065,266 @@ inline bool append_user_formula(const FormelEntry &entry) {
     out << "notes=" << (entry.notes.empty() ? "Saved from X01 Aethel FORMEL editor." : entry.notes) << "\n";
     out << "formula=" << entry.formula << "\n";
     return static_cast<bool>(out);
+}
+
+// ============================================================================
+// Smart File-Path / file:// URI Resolver + Auto-Save to User Formulas Folder
+// Supports pasting or dropping local .pd / .maxpat / .gendsp / .scd / .csd /
+// .orc / .aethel files directly into Aethel FORMEL & FORMEL FX!
+// ============================================================================
+
+inline bool is_supported_import_extension(const std::string &ext_lower) {
+    return ext_lower == ".pd" || ext_lower == ".maxpat" || ext_lower == ".gendsp" ||
+           ext_lower == ".scd" || ext_lower == ".csd" || ext_lower == ".orc" ||
+           ext_lower == ".aethel";
+}
+
+inline std::string url_decode_file_uri(const std::string &raw) {
+    std::string s = importer_detail::trim(raw);
+    // Strip GNOME/Nautilus x-special/gnome-copied-files prefix ("copy\nfile://..." / "cut\nfile://...")
+    if (s.rfind("copy\n", 0) == 0 || s.rfind("copy\r\n", 0) == 0) {
+        s = importer_detail::trim(s.substr(4));
+    } else if (s.rfind("cut\n", 0) == 0 || s.rfind("cut\r\n", 0) == 0) {
+        s = importer_detail::trim(s.substr(3));
+    }
+    // Keep only the first non-empty non-comment line if a URI list was copied
+    {
+        std::istringstream iss(s);
+        std::string line;
+        while (std::getline(iss, line)) {
+            line = importer_detail::trim(line);
+            if (!line.empty() && line[0] != '#') { s = line; break; }
+        }
+    }
+    // Strip matching surrounding quotes (e.g. Windows "Copy as path" or terminal drag-paste)
+    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
+        s = s.substr(1, s.size() - 2);
+    }
+    bool was_uri = false;
+    if (s.rfind("file://localhost/", 0) == 0) {
+        s = s.substr(16); // keeps leading '/'
+        was_uri = true;
+    } else if (s.rfind("file://", 0) == 0) {
+        s = s.substr(7);
+        was_uri = true;
+    }
+    if (was_uri) {
+        std::string dec;
+        dec.reserve(s.size());
+        auto hex_val = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+            return -1;
+        };
+        for (size_t i = 0; i < s.size(); ++i) {
+            if (s[i] == '%' && i + 2 < s.size()) {
+                const int hi = hex_val(s[i + 1]), lo = hex_val(s[i + 2]);
+                if (hi >= 0 && lo >= 0) {
+                    dec.push_back(static_cast<char>((hi << 4) | lo));
+                    i += 2;
+                    continue;
+                }
+            }
+            dec.push_back(s[i]);
+        }
+        s = std::move(dec);
+        // Windows file URI: "/C:/Users/..." -> "C:/Users/..."
+        if (s.size() >= 3 && s[0] == '/' && std::isalpha(static_cast<unsigned char>(s[1])) && s[2] == ':') {
+            s.erase(s.begin());
+        }
+    }
+    // Expand leading "~/" or "~\" to HOME / USERPROFILE
+    if (s.size() >= 2 && s[0] == '~' && (s[1] == '/' || s[1] == '\\')) {
+        const char *home = std::getenv("HOME");
+#if defined(_WIN32)
+        if (!home || !*home) home = std::getenv("USERPROFILE");
+#endif
+        if (home && *home) {
+            s = std::string(home) + s.substr(1);
+        }
+    }
+    return s;
+}
+
+inline bool resolve_pasted_patch_file(const std::string &raw_text, std::filesystem::path &out_path) {
+    namespace fs = std::filesystem;
+    if (raw_text.empty() || raw_text.size() > 4096) return false;
+    // Multi-line text that is NOT a URI/file list is pasted code/JSON, not a file path
+    const bool looks_uri_list =
+        raw_text.find("file://") != std::string::npos ||
+        raw_text.rfind("copy\n", 0) == 0 || raw_text.rfind("copy\r\n", 0) == 0 ||
+        raw_text.rfind("cut\n", 0) == 0  || raw_text.rfind("cut\r\n", 0) == 0;
+    if (!looks_uri_list) {
+        std::string t = importer_detail::trim(raw_text);
+        if (t.find('\n') != std::string::npos || t.find('\r') != std::string::npos) return false;
+    }
+    const std::string candidate = url_decode_file_uri(raw_text);
+    if (candidate.empty()) return false;
+    fs::path p(candidate);
+    const std::string ext = importer_detail::to_lower(p.extension().string());
+    if (!is_supported_import_extension(ext)) return false;
+    std::error_code ec;
+    if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec)) return false;
+    out_path = std::move(p);
+    return true;
+}
+
+inline bool save_imported_patch_to_user_folder(const std::filesystem::path &src_path,
+                                               std::filesystem::path *out_saved = nullptr,
+                                               std::string *out_rel_label = nullptr) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (!fs::exists(src_path, ec) || !fs::is_regular_file(src_path, ec)) return false;
+    const std::string ext = importer_detail::to_lower(src_path.extension().string());
+    if (!is_supported_import_extension(ext)) return false;
+    const fs::path base_formulas = aethel_ui::PresetStore::base_config_dir() / "formulas";
+    const bool is_aethel = (ext == ".aethel");
+    const fs::path dst_dir = is_aethel ? base_formulas : (base_formulas / "imports");
+    fs::create_directories(dst_dir, ec);
+    if (ec) return false;
+    const fs::path dst_path = dst_dir / src_path.filename();
+    if (out_saved) *out_saved = dst_path;
+    if (out_rel_label) *out_rel_label = (is_aethel ? "formulas/" : "formulas/imports/") + src_path.filename().string();
+    if (fs::exists(dst_path, ec) && fs::equivalent(src_path, dst_path, ec)) {
+        return true; // Already lives in the user formulas folder!
+    }
+    ec.clear();
+    fs::copy_file(src_path, dst_path, fs::copy_options::overwrite_existing, ec);
+    return !ec;
+}
+
+struct FileImportOutcome {
+    bool handled{false};
+    bool ok{false};
+    bool is_file{false};
+    bool saved_to_user_dir{false};
+    bool is_native_aethel{false};
+    std::string title;
+    std::string formula;
+    std::string notes;
+    std::string summary;
+    std::string saved_rel;
+    FormelEntry aethel_entry{};
+};
+
+inline FileImportOutcome import_from_text_or_file(const std::string &raw_text, bool plugin_is_fx) {
+    namespace fs = std::filesystem;
+    FileImportOutcome out{};
+    fs::path fp;
+    if (resolve_pasted_patch_file(raw_text, fp)) {
+        out.handled = true;
+        out.is_file = true;
+        std::error_code ec;
+        const auto fsz = fs::file_size(fp, ec);
+        if (ec || fsz == 0 || fsz > 4u * 1024u * 1024u) {
+            out.summary = "FILE EMPTY OR TOO LARGE (>4 MB)";
+            return out;
+        }
+        const std::string ext = importer_detail::to_lower(fp.extension().string());
+        const std::string fname = fp.filename().string();
+        std::string fname_up = fname;
+        for (char &ch : fname_up) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        if (fname_up.size() > 26) fname_up = fname_up.substr(0, 26);
+
+        // Copy into user formulas/ (for .aethel) or formulas/imports/ (for Pd/Max/SC/Csound)
+        const bool is_live_scratch = (fname == "live.aethel" || fname == "live_synth.aethel" || fname == "live_fx.aethel");
+        if (!is_live_scratch) {
+            out.saved_to_user_dir = save_imported_patch_to_user_folder(fp, nullptr, &out.saved_rel);
+        }
+
+        if (ext == ".aethel") {
+            out.is_native_aethel = true;
+            FormelEntry single{};
+            if (load_single_formula_file(fp, plugin_is_fx, single) && FormulaCompiler::compile(single.formula).valid) {
+                out.ok = true;
+                out.aethel_entry = single;
+                out.title = single.name;
+                out.formula = single.formula;
+                out.notes = single.notes;
+                out.summary = out.saved_to_user_dir
+                    ? ("LOADED & SAVED TO FORMULAS/: " + fname_up)
+                    : ("LOADED FORMULA FILE: " + fname_up);
+                return out;
+            }
+            // Multi-entry .aethel pack -> scan just this file's saved copy (or parent dir fallback)
+            std::ifstream in(fp);
+            std::string line, cur_formula, cur_name, cur_notes;
+            bool kind_ok = true;
+            auto try_flush = [&]() -> bool {
+                if (kind_ok && !cur_formula.empty() && FormulaCompiler::compile(cur_formula).valid) {
+                    out.ok = true;
+                    out.aethel_entry = FormelEntry{};
+                    out.aethel_entry.name = cur_name.empty() ? fp.stem().string() : cur_name;
+                    out.aethel_entry.formula = cur_formula;
+                    out.aethel_entry.notes = cur_notes;
+                    out.aethel_entry.is_fx = plugin_is_fx;
+                    out.aethel_entry.aux1 = plugin_is_fx ? 0.0f : 0.04f;
+                    out.aethel_entry.aux2 = plugin_is_fx ? 1.0f : 0.48f;
+                    out.title = out.aethel_entry.name;
+                    out.formula = cur_formula;
+                    out.notes = cur_notes;
+                    out.summary = out.saved_to_user_dir
+                        ? ("PACK SAVED TO FORMULAS/: " + fname_up)
+                        : ("LOADED PACK: " + fname_up);
+                    return true;
+                }
+                cur_formula.clear(); cur_name.clear(); cur_notes.clear(); kind_ok = true;
+                return false;
+            };
+            while (std::getline(in, line)) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+                if (line.empty() || line[0] == '#') continue;
+                if (line == "---") { if (try_flush()) return out; continue; }
+                const auto eq = line.find('=');
+                if (eq == std::string::npos) continue;
+                const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+                if (k == "name") cur_name = v;
+                else if (k == "formula") cur_formula = v;
+                else if (k == "notes") cur_notes = v;
+                else if (k == "kind") kind_ok = (v == "both" || (plugin_is_fx && v == "fx") || (!plugin_is_fx && v == "synth"));
+            }
+            if (try_flush()) return out;
+            out.summary = out.saved_to_user_dir
+                ? ("PACK SAVED TO FORMULAS/ (SWITCH SYNTH/FX TO PLAY)")
+                : ("NO MATCHING FORMULA IN " + fname_up);
+            return out;
+        }
+
+        // Foreign patch file (.pd / .maxpat / .gendsp / .scd / .csd / .orc)
+        std::ifstream in(fp, std::ios::binary);
+        if (!in) {
+            out.summary = "CANNOT READ FILE: " + fname_up;
+            return out;
+        }
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        const auto imp = AethelPatchImporter::detect_and_transpile(ss.str(), plugin_is_fx, ext);
+        if (imp.ok) {
+            out.ok = true;
+            out.title = imp.title;
+            out.formula = imp.formel_code;
+            out.notes = imp.notes;
+            out.summary = out.saved_to_user_dir
+                ? ("IMPORTED + SAVED TO IMPORTS/: " + fname_up)
+                : imp.summary;
+        } else {
+            out.summary = "IMPORT FAILED (" + fname_up + ")";
+        }
+        return out;
+    }
+
+    // Not a local file path — check if raw text is Pd / Max JSON / SuperCollider / Csound code!
+    const auto imp = AethelPatchImporter::detect_and_transpile(raw_text, plugin_is_fx);
+    if (imp.format != PatchFormat::NativeFormel) {
+        out.handled = true;
+        out.ok = imp.ok;
+        out.title = imp.title;
+        out.formula = imp.formel_code;
+        out.notes = imp.notes;
+        out.summary = imp.ok ? imp.summary : "IMPORT FAILED — CHECK PATCH SYNTAX";
+    }
+    return out;
 }
 
 // ============================================================================

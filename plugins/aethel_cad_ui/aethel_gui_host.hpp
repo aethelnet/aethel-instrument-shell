@@ -28,6 +28,12 @@ void cocoa_set_clipboard(const std::string &text);
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#ifndef WM_DROPFILES
+#define WM_DROPFILES 0x0233
+#endif
+#ifndef CF_HDROP
+#define CF_HDROP 15
+#endif
 #else
 #include <dlfcn.h>
 #include <cstdint>
@@ -41,6 +47,27 @@ inline std::string read_clipboard_text() {
 #if defined(__APPLE__)
     return cocoa_get_clipboard();
 #elif defined(_WIN32)
+    // Dynamic shell32 helpers for file drag-and-drop & Explorer Ctrl+C (CF_HDROP) with zero extra link deps
+    struct Win32ShellDrop {
+        using FnDragAcceptFiles = void (WINAPI *)(HWND, BOOL);
+        using FnDragQueryFileA  = UINT (WINAPI *)(HANDLE, UINT, LPSTR, UINT);
+        using FnDragFinish      = void (WINAPI *)(HANDLE);
+        FnDragAcceptFiles accept{nullptr};
+        FnDragQueryFileA  query{nullptr};
+        FnDragFinish      finish{nullptr};
+        static const Win32ShellDrop &get() noexcept {
+            static Win32ShellDrop api = []() {
+                Win32ShellDrop s{};
+                if (HMODULE m = LoadLibraryA("shell32.dll")) {
+                    s.accept = reinterpret_cast<FnDragAcceptFiles>(GetProcAddress(m, "DragAcceptFiles"));
+                    s.query  = reinterpret_cast<FnDragQueryFileA>(GetProcAddress(m, "DragQueryFileA"));
+                    s.finish = reinterpret_cast<FnDragFinish>(GetProcAddress(m, "DragFinish"));
+                }
+                return s;
+            }();
+            return api;
+        }
+    };
     std::string out;
     if (OpenClipboard(nullptr)) {
         if (HANDLE h = GetClipboardData(CF_TEXT)) {
@@ -49,13 +76,26 @@ inline std::string read_clipboard_text() {
                 GlobalUnlock(h);
             }
         }
+        if (out.empty()) {
+            const auto &sh = Win32ShellDrop::get();
+            if (sh.query) {
+                if (HANDLE hd = GetClipboardData(CF_HDROP)) {
+                    char path_buf[4096]{};
+                    if (sh.query(hd, 0, path_buf, static_cast<UINT>(sizeof(path_buf))) > 0) {
+                        out.assign(path_buf);
+                    }
+                }
+            }
+        }
         CloseClipboard();
     }
     return out;
 #else
     static constexpr const char *kCmds[] = {
         "wl-paste -n 2>/dev/null",
+        "wl-paste -n -t text/uri-list 2>/dev/null",
         "xclip -o -selection clipboard 2>/dev/null",
+        "xclip -o -selection clipboard -t text/uri-list 2>/dev/null",
         "xsel -ob 2>/dev/null"
     };
     for (const char *cmd : kCmds) {
@@ -561,6 +601,25 @@ private:
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            case WM_DROPFILES: {
+                using FnDragQueryFileA = UINT (WINAPI *)(HANDLE, UINT, LPSTR, UINT);
+                using FnDragFinish     = void (WINAPI *)(HANDLE);
+                if (HMODULE m = GetModuleHandleA("shell32.dll")) {
+                    auto qfn = reinterpret_cast<FnDragQueryFileA>(GetProcAddress(m, "DragQueryFileA"));
+                    auto ffn = reinterpret_cast<FnDragFinish>(GetProcAddress(m, "DragFinish"));
+                    HANDLE hd = reinterpret_cast<HANDLE>(wp);
+                    if (qfn) {
+                        char path_buf[4096]{};
+                        if (qfn(hd, 0, path_buf, static_cast<UINT>(sizeof(path_buf))) > 0 && path_buf[0]) {
+                            self->m_ui->on_file_drop(std::string(path_buf));
+                            self->m_win_dirty = true;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        }
+                    }
+                    if (ffn) ffn(hd);
+                }
+                return 0;
+            }
             case WM_ERASEBKGND:
                 return 1;
             default:
@@ -607,6 +666,12 @@ private:
             0, 0, init_w, init_h,
             parent, nullptr, hinst, this);
         if (!m_hwnd) return false;
+        if (HMODULE sm = LoadLibraryA("shell32.dll")) {
+            using FnDragAcceptFiles = void (WINAPI *)(HWND, BOOL);
+            if (auto afn = reinterpret_cast<FnDragAcceptFiles>(GetProcAddress(sm, "DragAcceptFiles"))) {
+                afn(m_hwnd, TRUE);
+            }
+        }
         m_win_dirty = true;
         m_win_pending_dt = 0.0f;
         // Single clean 30 Hz Win32 timer (never race a duplicate CLAP host timer against WM_TIMER!)

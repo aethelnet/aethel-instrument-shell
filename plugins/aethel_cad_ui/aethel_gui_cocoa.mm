@@ -19,6 +19,7 @@
     self = [super initWithFrame:frame];
     if (self) {
         _ui = ui;
+        [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         _timer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / 30.0)
                                                   target:self
                                                 selector:@selector(onTick:)
@@ -192,6 +193,30 @@
     [self setNeedsDisplay:YES];
 }
 
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    if ([pb stringForType:NSPasteboardTypeFileURL] != nil) {
+        return NSDragOperationCopy;
+    }
+    return NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    if (!_ui) return NO;
+    NSPasteboard *pb = [sender draggingPasteboard];
+    NSString *urlStr = [pb stringForType:NSPasteboardTypeFileURL];
+    if (!urlStr) return NO;
+    NSURL *url = [NSURL URLWithString:urlStr];
+    NSString *path = url ? [url path] : nil;
+    if (!path || [path length] == 0) return NO;
+    const char *utf8 = [path UTF8String];
+    if (!utf8 || !*utf8) return NO;
+    const bool ok = _ui->on_file_drop(std::string(utf8));
+    _ui->render(0.0f);
+    [self setNeedsDisplay:YES];
+    return ok ? YES : NO;
+}
+
 @end
 
 namespace aethel_ui {
@@ -235,6 +260,15 @@ void cocoa_request_redraw(void *view_handle) {
 
 std::string cocoa_get_clipboard() {
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    // Finder Cmd+C puts a bare filename on String and the real file path on FileURL — check FileURL first!
+    if (NSString *urlStr = [pb stringForType:NSPasteboardTypeFileURL]) {
+        if (NSURL *url = [NSURL URLWithString:urlStr]) {
+            if (NSString *path = [url path]) {
+                const char *utf8 = [path UTF8String];
+                if (utf8 && *utf8) return std::string(utf8);
+            }
+        }
+    }
     NSString *s = [pb stringForType:NSPasteboardTypeString];
     if (!s) return {};
     const char *utf8 = [s UTF8String];

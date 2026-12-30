@@ -147,6 +147,7 @@ struct PluginUiCallbacks {
     std::function<ControlKind(uint32_t param_id)> get_control_kind;
     std::function<bool(uint32_t param_id)> is_param_highlighted;
     std::function<void(int preset_idx)> on_preset_loaded;
+    std::function<bool(const std::string &path)> on_file_drop;
 };
 
 struct PluginUiSpec {
@@ -647,6 +648,11 @@ public:
                 return;
             }
         }
+    }
+
+    bool on_file_drop(const std::string &path) {
+        if (path.empty() || !m_cb.on_file_drop) return false;
+        return m_cb.on_file_drop(path);
     }
 
 private:

@@ -3,8 +3,11 @@
 #include "plugins/aethel_cad_ui/aethel_cad_modules.hpp"
 #include "plugins/aethel_formel/aethel_formel_dsp.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>

@@ -1,8 +1,13 @@
 #include "plugins/aethel_koerper/aethel_koerper_dsp.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <utility>
 #include <vector>
 
 using namespace aethel_koerper;

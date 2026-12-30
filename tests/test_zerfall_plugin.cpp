@@ -1,7 +1,9 @@
 #include "plugins/aethel_zerfall/aethel_zerfall_dsp.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 
 using namespace aethel_zerfall;
