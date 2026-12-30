@@ -515,6 +515,80 @@ int main() {
         std::printf("[PASS] ph(hz)=%.2fHz, BPM/BEAT transport gate & live.aethel loader verified!\n", ph_hz);
     }
 
+    // 10. Round 2: Verify sah(), dc(), clip() builtins + 4-Format Patch Importer (Pd / SC / Max gen~ / Csound)
+    {
+        // 10a. Sample-and-Hold & DC blocker verification
+        CompiledFormula cf_sah = FormulaCompiler::compile("sah(sin(tau*ph(57)), sin(tau*ph(4))) * 0.5");
+        assert(cf_sah.valid);
+        CompiledFormula cf_dc = FormulaCompiler::compile("dc(x + 0.8)");
+        assert(cf_dc.valid);
+        AethelFormelDsp dcdsp(true);
+        dcdsp.set_sample_rate(48000.0);
+        float p0[6]{};
+        float last_dc = 1.0f;
+        for (int n = 0; n < 24000; ++n) {
+            float ol = 0, or_ = 0, gr = 0;
+            dcdsp.process_fx_sample(cf_dc, 0.0f, 0.0f, p0, 0.0f, 1.0f, 0.0f, 0, ol, or_, gr);
+            last_dc = ol;
+        }
+        assert(std::abs(last_dc) < 0.01f);
+
+        // 10b. Transpile, compile, & synthesize real audio from ALL 6 showcase patches (Pd / SC / Max gen~ / Csound)!
+        struct Case { const char *file; PatchFormat exp_fmt; bool exp_fx; };
+        const Case cases[] = {
+            {"docs/formulas/imports/pd_westcoast_fold_synth.pd",      PatchFormat::PureData,      false},
+            {"docs/formulas/imports/pd_dub_comb_delay_fx.pd",         PatchFormat::PureData,      true},
+            {"docs/formulas/imports/sc_berlin_acid_303.scd",          PatchFormat::SuperCollider, false},
+            {"docs/formulas/imports/sc_dub_chord_resonator_fx.scd",   PatchFormat::SuperCollider, true},
+            {"docs/formulas/imports/max_gen_fm_fold_synth.gendsp",    PatchFormat::MaxGen,        false},
+            {"docs/formulas/imports/csound_moog_brass_synth.csd",     PatchFormat::Csound,        false},
+        };
+        for (const auto &cs : cases) {
+            std::ifstream f(cs.file);
+            assert(f.good());
+            std::ostringstream ss; ss << f.rdbuf();
+            const std::string ext = std::filesystem::path(cs.file).extension().string();
+            const auto imp = AethelPatchImporter::detect_and_transpile(ss.str(), false, ext);
+            assert(imp.ok);
+            assert(imp.format == cs.exp_fmt);
+            assert(imp.is_fx == cs.exp_fx);
+            assert(imp.matrix_json.find("aethel-matrix/v2-outside-in") != std::string::npos);
+
+            const CompiledFormula cf = FormulaCompiler::compile(imp.formel_code);
+            if (!cf.valid) {
+                std::fprintf(stderr, "IMPORT COMPILE FAIL (%s): %s\n  CODE: %s\n",
+                             cs.file, cf.error_msg, imp.formel_code.c_str());
+            }
+            assert(cf.valid);
+            assert(cf.num_vars >= 1 && cf.num_vars <= 6);
+
+            // Synthesize 0.25s of real audio & confirm audible, finite & hardware-safe!
+            float pv[6]{};
+            for (int k = 0; k < 6; ++k) pv[k] = cf.vars[k].active ? static_cast<float>(cf.vars[k].unmap(cf.vars[k].def_v)) : 0.5f;
+            AethelFormelDsp dsp(cs.exp_fx);
+            dsp.set_sample_rate(48000.0);
+            if (!cs.exp_fx) dsp.note_on(48, 0.9f, 1, VoiceAllocMode::Poly8);
+            float pk = 0.0f;
+            for (int n = 0; n < 12000; ++n) {
+                float ol = 0, or_ = 0, gr = 0;
+                if (cs.exp_fx) {
+                    const float in_s = 0.4f * std::sin(kTau * 220.0 * n / 48000.0);
+                    dsp.process_fx_sample(cf, in_s, in_s, pv, 0.0f, 1.0f, 0.0f, 1, ol, or_, gr);
+                } else {
+                    dsp.process_synth_sample(cf, pv, 0.02f, 0.6f, 0.0f, 1, ol, or_, gr);
+                }
+                assert(std::isfinite(ol) && std::isfinite(or_));
+                assert(std::abs(ol) <= 0.92f && std::abs(or_) <= 0.92f);
+                pk = std::max(pk, std::max(std::abs(ol), std::abs(or_)));
+            }
+            assert(pk > 0.02f);
+            std::printf("  [IMPORT OK] %-14s %-34s -> %d stages, %d dials, peak=%.3f | %s\n",
+                        imp.format_label.c_str(), imp.title.c_str(), imp.stage_count, cf.num_vars, pk,
+                        imp.formel_code.c_str());
+        }
+        std::printf("[PASS] Universal 4-Format Patch Importer (Pure Data, SuperCollider, Max gen~, Csound) + Matrix JSON verified!\n");
+    }
+
     std::printf("=== ALL X01 AETHEL FORMEL DSP TESTS PASSED ===\n");
     return 0;
 }

@@ -1259,11 +1259,28 @@ inline bool handle_formel_stage_click(AethelFormelPlug *plug, float lx, float ly
     if (plug->r_btn_paste.contains(lx, ly)) {
         std::string clip = read_clipboard_text();
         if (!clip.empty()) {
-            plug->editor_text = clip;
-            plug->cursor_pos = plug->editor_text.size();
-            plug->editor_focused = true;
-            if (plug->compile_and_apply(plug->editor_text, true, true)) {
-                plug->set_toast("PASTED & COMPILED FROM CLIPBOARD");
+            const auto imp = AethelPatchImporter::detect_and_transpile(clip, kIsFx);
+            if (imp.format != PatchFormat::NativeFormel && imp.ok) {
+                plug->editor_text = imp.formel_code;
+                plug->cursor_pos = plug->editor_text.size();
+                plug->active_name = imp.title;
+                plug->active_notes = imp.notes;
+                plug->editor_focused = false;
+                plug->stage_view = AethelFormelPlug::StageView::Flow; // Reveal clean structured modular rack!
+                plug->flow_gen = 0;
+                if (plug->compile_and_apply(plug->editor_text, true, true)) {
+                    plug->set_toast(imp.summary.c_str(), 2.8f);
+                } else {
+                    plug->set_toast("IMPORT COMPILE ERROR — EDIT IN TERMINAL", 2.4f);
+                }
+            } else {
+                plug->editor_text = clip;
+                plug->cursor_pos = plug->editor_text.size();
+                plug->editor_focused = true;
+                plug->flow_gen = 0;
+                if (plug->compile_and_apply(plug->editor_text, true, true)) {
+                    plug->set_toast("PASTED & COMPILED FROM CLIPBOARD");
+                }
             }
         } else {
             plug->set_toast("CLIPBOARD EMPTY");
@@ -1349,9 +1366,21 @@ inline bool handle_formel_key(AethelFormelPlug *plug, uint32_t kc, char ch, bool
         if (ch == 'v') {
             std::string clip = read_clipboard_text();
             if (!clip.empty()) {
-                s.insert(plug->cursor_pos, clip);
-                plug->cursor_pos += clip.size();
-                if (plug->compile_and_apply(s, true, true)) plug->set_toast("PASTED & COMPILED");
+                const auto imp = AethelPatchImporter::detect_and_transpile(clip, kIsFx);
+                if (imp.format != PatchFormat::NativeFormel && imp.ok) {
+                    s = imp.formel_code;
+                    plug->cursor_pos = s.size();
+                    plug->active_name = imp.title;
+                    plug->active_notes = imp.notes;
+                    plug->stage_view = AethelFormelPlug::StageView::Flow;
+                    plug->flow_gen = 0;
+                    if (plug->compile_and_apply(s, true, true)) plug->set_toast(imp.summary.c_str(), 2.8f);
+                } else {
+                    s.insert(plug->cursor_pos, clip);
+                    plug->cursor_pos += clip.size();
+                    plug->flow_gen = 0;
+                    if (plug->compile_and_apply(s, true, true)) plug->set_toast("PASTED & COMPILED");
+                }
             }
             return true;
         }

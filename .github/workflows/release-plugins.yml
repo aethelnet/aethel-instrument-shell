@@ -43,6 +43,7 @@ jobs:
           g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_transient_plugin.cpp -o test_transient_plugin && ./test_transient_plugin
           g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_glassfm_plugin.cpp -o test_glassfm_plugin && ./test_glassfm_plugin
           g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_koerper_plugin.cpp -o test_koerper_plugin && ./test_koerper_plugin
+          g++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_formel_plugin.cpp -o test_formel_plugin && ./test_formel_plugin
 
       - name: Configure & Build Linux Plugins
         run: |
@@ -151,7 +152,7 @@ jobs:
 
   build-macos:
     name: macOS Universal arm64+x86_64 (AUv2 + VST3 + CLAP + LV2)
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
         with:
@@ -178,6 +179,7 @@ jobs:
           clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_transient_plugin.cpp -o test_transient_plugin && ./test_transient_plugin
           clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_glassfm_plugin.cpp -o test_glassfm_plugin && ./test_glassfm_plugin
           clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_koerper_plugin.cpp -o test_koerper_plugin && ./test_koerper_plugin
+          clang++ -O2 -std=c++20 -Iinclude -I. -Iplugins tests/test_formel_plugin.cpp -o test_formel_plugin && ./test_formel_plugin
 
       - name: Configure & Build macOS Universal Plugins (AUv2 + VST3 + CLAP + LV2)
         run: |

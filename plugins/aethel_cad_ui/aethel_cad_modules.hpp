@@ -662,7 +662,8 @@ private:
         } else if (has("envf(") || l == "nf" || l == "d" || l.find("lfo") != std::string::npos ||
                    l.find("mod") != std::string::npos || l.find("env") != std::string::npos ||
                    l.find("fc") != std::string::npos || l.find("f_") != std::string::npos ||
-                   (!has("saw(") && !has("pulse(") && !has("tri(") && !has("noise") && !has("phase") &&
+                   (!has("saw(") && !has("pulse(") && !has("tri(") && !has("noise") &&
+                    !has("phase") && !has("freq") &&
                     (has("ph(") || r.find('[') != std::string::npos))) {
             mod.role = ModuleRole::Modulator;
             mod.is_mod_source = true;

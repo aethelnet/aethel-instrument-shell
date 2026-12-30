@@ -18,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "aethel_patch_importer.hpp"
+
 namespace aethel_formel {
 
 static constexpr double kPi  = 3.14159265358979323846;
@@ -195,7 +197,9 @@ enum class OpCode : uint8_t {
     Slew,      // (x, rate_hz)
     Crush,     // (x, rate_hz)
     Ladder,    // (x, fc, res)          — 4-pole 24dB/oct saturating TPT Moog/303 transistor ladder!
-    Phasor     // (hz)                  — phase-continuous [0,1) accumulator for FM/LFO/kicks/Reese!
+    Phasor,    // (hz)                  — phase-continuous [0,1) accumulator for FM/LFO/kicks/Reese!
+    Sah,       // (x, trig)             — rising-edge Sample & Hold (Pd samphold~, SC Latch, Csound samphold)
+    DcBlock    // (x)                   — 10 Hz DC blocker (SC LeakDC, gen~ dcblock, Csound dcblock2)
 };
 
 enum BuiltInId : uint8_t {
@@ -942,7 +946,7 @@ private:
         if (fn == "pulse") { if (need(2)) emit(OpCode::Pulse2); return; }
 
         // 3-arg pure
-        if (fn == "clamp") { if (need(3)) emit(OpCode::Clamp3); return; }
+        if (fn == "clamp" || fn == "clip") { if (need(3)) emit(OpCode::Clamp3); return; }
         if (fn == "lerp" || fn == "mix") { if (need(3)) emit(OpCode::Lerp3); return; }
         if (fn == "wrap")  { if (need(3)) emit(OpCode::Wrap3); return; }
         if (fn == "smoothstep") { if (need(3)) emit(OpCode::SmoothStep3); return; }
@@ -971,6 +975,8 @@ private:
         if (fn == "crush")     { if (need(2)) emit(OpCode::Crush,    static_cast<uint8_t>(alloc_state_slot())); return; }
         if (fn == "ladder" || fn == "moog") { if (need(3)) emit(OpCode::Ladder, static_cast<uint8_t>(alloc_state_slot())); return; }
         if (fn == "ph" || fn == "phasor")   { if (need(1)) emit(OpCode::Phasor, static_cast<uint8_t>(alloc_state_slot())); return; }
+        if (fn == "sah" || fn == "latch")   { if (need(2)) emit(OpCode::Sah,    static_cast<uint8_t>(alloc_state_slot())); return; }
+        if (fn == "dc" || fn == "dcblock")  { if (need(1)) emit(OpCode::DcBlock, static_cast<uint8_t>(alloc_state_slot())); return; }
 
         char msg[64]{};
         std::snprintf(msg, sizeof(msg), "UNKNOWN FN '%s'", fn.c_str());
@@ -1575,6 +1581,29 @@ inline VmResult execute_vm(const CompiledFormula &prog, VmState &st, const VmInp
                 push(cur);
                 break;
             }
+            case OpCode::Sah: {
+                // Rising-edge Sample & Hold (latches x when trig crosses > 0 from <= 0)
+                const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
+                const double trig = pop();
+                const double x = pop();
+                if (st.s1[s] <= 0.0 && trig > 0.0) {
+                    st.s0[s] = std::isfinite(x) ? x : 0.0;
+                }
+                st.s1[s] = trig;
+                push(st.s0[s]);
+                break;
+            }
+            case OpCode::DcBlock: {
+                // 10 Hz one-pole DC blocker (SC LeakDC / Max gen~ dcblock / Csound dcblock2)
+                const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
+                const double x = std::clamp(pop(), -8.0, 8.0);
+                const double r = 1.0 - (kTau * 10.0 / std::max(1000.0, in.sr));
+                const double y = x - st.s0[s] + r * st.s1[s];
+                st.s0[s] = x;
+                st.s1[s] = std::isfinite(y) ? ((std::abs(y) < 1e-24) ? 0.0 : y) : 0.0;
+                push(st.s1[s]);
+                break;
+            }
         }
     }
 
@@ -1880,6 +1909,51 @@ inline std::vector<FormelEntry> load_formula_packs_from_dir(const std::filesyste
         }
         flush();
     }
+
+    // Also auto-discover & transpile Pure Data (.pd), SuperCollider (.scd),
+    // Max/gen~ (.gendsp/.maxpat) & Csound (.csd) patches dropped into dir or dir/imports!
+    auto scan_foreign_dir = [&](const fs::path &fdir) {
+        if (!fs::exists(fdir, ec) || !fs::is_directory(fdir, ec)) return;
+        std::vector<fs::path> foreign;
+        for (const auto &de : fs::directory_iterator(fdir, ec)) {
+            if (!de.is_regular_file(ec)) continue;
+            const std::string ext = importer_detail::to_lower(de.path().extension().string());
+            if (ext == ".pd" || ext == ".scd" || ext == ".gendsp" || ext == ".maxpat" || ext == ".csd") {
+                foreign.push_back(de.path());
+            }
+        }
+        std::sort(foreign.begin(), foreign.end());
+        for (const auto &fp : foreign) {
+            std::ifstream in(fp);
+            if (!in) continue;
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            const std::string content = ss.str();
+            const std::string ext = importer_detail::to_lower(fp.extension().string());
+            const auto imp = AethelPatchImporter::detect_and_transpile(content, false, ext);
+            if (!imp.ok || imp.is_fx != is_fx) continue;
+            if (!FormulaCompiler::compile(imp.formel_code).valid) continue;
+            FormelEntry e{};
+            const std::string tag = (imp.format == PatchFormat::PureData) ? "PD"
+                : (imp.format == PatchFormat::MaxGen ? "MAX"
+                : (imp.format == PatchFormat::SuperCollider ? "SC" : "CSD"));
+            std::string stem = fp.stem().string();
+            for (char &ch : stem) ch = (ch == '_' || ch == '-') ? ' ' : static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+            e.name = "09 IMPORT / " + tag + ": " + stem;
+            e.formula = imp.formel_code;
+            e.notes = imp.notes;
+            e.os_mode = 1; // 2X POLY default
+            e.aux1 = is_fx ? 0.0f : 0.04f;
+            e.aux2 = is_fx ? 1.0f : 0.52f;
+            e.out_db = 0.0f;
+            e.is_fx = is_fx;
+            e.from_disk = true;
+            out.push_back(std::move(e));
+        }
+    };
+    scan_foreign_dir(dir);
+    scan_foreign_dir(dir / "imports");
+
     return out;
 }
 
@@ -1888,10 +1962,30 @@ inline std::vector<FormelEntry> load_disk_formula_packs(bool is_fx) {
 }
 
 // Loads a single live scratch file (live.aethel / live_synth.aethel / live_fx.aethel).
-// Supports BOTH structured `name=... / kind=... / formula=...` format AND raw 1-line formulas!
+// Supports structured `name=... / formula=...`, raw 1-line formulas, AND raw Pd/SC/Max/Csound patches!
 inline bool load_single_formula_file(const std::filesystem::path &fp, bool is_fx, FormelEntry &out_entry) {
     std::ifstream in(fp);
     if (!in) return false;
+    std::ostringstream full_ss;
+    full_ss << in.rdbuf();
+    const std::string full_text = full_ss.str();
+    if (AethelPatchImporter::detect_format(full_text) != PatchFormat::NativeFormel) {
+        const auto imp = AethelPatchImporter::detect_and_transpile(full_text, is_fx);
+        if (imp.ok && FormulaCompiler::compile(imp.formel_code).valid) {
+            out_entry = FormelEntry{};
+            out_entry.name = imp.title;
+            out_entry.formula = imp.formel_code;
+            out_entry.notes = imp.notes;
+            out_entry.os_mode = 1;
+            out_entry.aux1 = is_fx ? 0.0f : 0.04f;
+            out_entry.aux2 = is_fx ? 1.0f : 0.52f;
+            out_entry.out_db = 0.0f;
+            out_entry.is_fx = is_fx;
+            out_entry.from_disk = true;
+            return true;
+        }
+    }
+    std::istringstream iss(full_text);
     FormelEntry cur{};
     cur.is_fx = is_fx;
     cur.from_disk = true;
@@ -1903,7 +1997,7 @@ inline bool load_single_formula_file(const std::filesystem::path &fp, bool is_fx
     bool kind_ok = true;
     std::string raw_formula;
     std::string line;
-    while (std::getline(in, line)) {
+    while (std::getline(iss, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
         if (line.empty() || line[0] == '#' || line == "---") continue;
         const auto eq = line.find('=');
