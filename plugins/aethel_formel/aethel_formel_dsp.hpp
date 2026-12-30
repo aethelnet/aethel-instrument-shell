@@ -2320,6 +2320,29 @@ public:
         }
     }
 
+    // Trigger a C1 raised-cosine zero-click crossfade from the exact previous audio sample!
+    void begin_clickfree_swap() noexcept {
+        m_xfade_hold_l = m_last_out_l;
+        m_xfade_hold_r = m_last_out_r;
+        m_xfade_len = std::max(1, static_cast<int>(m_sr * 0.018)); // 18ms raised-cosine zero-step blend
+        m_xfade_rem = m_xfade_len;
+        m_xfade_decay = std::exp(-1.0f / std::max(1.0f, static_cast<float>(m_sr) * 0.0045f));
+    }
+
+    inline void apply_clickfree_swap(float &yl, float &yr) noexcept {
+        if (m_xfade_rem > 0) {
+            const float u = 1.0f - static_cast<float>(m_xfade_rem) / static_cast<float>(m_xfade_len);
+            const float w = 0.5f - 0.5f * std::cos(static_cast<float>(kPi) * u);
+            m_xfade_hold_l *= m_xfade_decay;
+            m_xfade_hold_r *= m_xfade_decay;
+            yl = m_xfade_hold_l * (1.0f - w) + yl * w;
+            yr = m_xfade_hold_r * (1.0f - w) + yr * w;
+            --m_xfade_rem;
+        }
+        m_last_out_l = yl;
+        m_last_out_r = yr;
+    }
+
     // Call once per block (or sample) to detect hot formula swaps cleanly!
     // Only clears delay buffers actually used by previous or new formula (eliminates 8.4MB audio-thread memset stall!)
     void sync_program(uint32_t gen, int new_delay_slots = kMaxDelaySlots) noexcept {
@@ -2327,8 +2350,7 @@ public:
             m_seen_gen = gen;
             const int clear_d = std::clamp(std::max(m_active_delays, new_delay_slots), 0, kMaxDelaySlots);
             m_active_delays = std::clamp(new_delay_slots, 0, kMaxDelaySlots);
-            m_xfade_len = std::max(1, static_cast<int>(m_sr * 0.012)); // 12ms silky-smooth click-free swap
-            m_xfade_rem = m_xfade_len;
+            begin_clickfree_swap();
             reset_output_guards();
             if (m_is_fx) {
                 m_fx_l.clear_state(clear_d);
@@ -2367,6 +2389,14 @@ public:
         const float out_g = std::pow(10.0f, std::clamp(out_gain_db, -24.0f, 12.0f) * 0.05f);
         const float mix   = std::clamp(mix01, 0.0f, 1.0f);
         const int os_m    = std::clamp(os_mode, 0, 3);
+        if (os_m != m_last_os_mode) {
+            if (m_last_os_mode >= 0) {
+                begin_clickfree_swap();
+                m_os_l.reset();
+                m_os_r.reset();
+            }
+            m_last_os_mode = os_m;
+        }
         const int os_fac  = (1 << os_m);
         const double os_sr = m_sr * static_cast<double>(os_fac);
         const double os_dt = 1.0 / os_sr;
@@ -2439,20 +2469,13 @@ public:
         wet_l = dc_block(wet_l, m_dc_x1_l, m_dc_y1_l);
         wet_r = dc_block(wet_r, m_dc_x1_r, m_dc_y1_r);
 
-        // Apply click-free formula-swap fade if formula just changed
-        if (m_xfade_rem > 0) {
-            const float fade = 1.0f - static_cast<float>(m_xfade_rem) / static_cast<float>(m_xfade_len);
-            wet_l *= fade;
-            wet_r *= fade;
-            --m_xfade_rem;
-        }
-
         // Blend Wet / Dry & apply post-DC blocker (catches upstream DC bombs too!) + 3-Tier Safety Shield!
         float yl = (dry_l + mix * (wet_l - dry_l)) * out_g;
         float yr = (dry_r + mix * (wet_r - dry_r)) * out_g;
         yl = dc_block(yl, m_post_dc_x1_l, m_post_dc_y1_l);
         yr = dc_block(yr, m_post_dc_x1_r, m_post_dc_y1_r);
         apply_safety_rail(yl, yr, exploded, safety_gr_db);
+        apply_clickfree_swap(yl, yr);
         out_l = yl;
         out_r = yr;
     }
@@ -2466,6 +2489,14 @@ public:
                                      float &safety_gr_db) noexcept {
         const float out_g = std::pow(10.0f, std::clamp(out_gain_db, -24.0f, 12.0f) * 0.05f);
         const int os_m    = std::clamp(os_mode, 0, 3);
+        if (os_m != m_last_os_mode) {
+            if (m_last_os_mode >= 0) {
+                begin_clickfree_swap();
+                m_os_l.reset();
+                m_os_r.reset();
+            }
+            m_last_os_mode = os_m;
+        }
         const int os_fac  = (1 << os_m);
         const double os_sr = m_sr * static_cast<double>(os_fac);
         const double os_dt = 1.0 / os_sr;
@@ -2578,16 +2609,10 @@ public:
         yl = dc_block(yl, m_dc_x1_l, m_dc_y1_l);
         yr = dc_block(yr, m_dc_x1_r, m_dc_y1_r);
 
-        if (m_xfade_rem > 0) {
-            const float fade = 1.0f - static_cast<float>(m_xfade_rem) / static_cast<float>(m_xfade_len);
-            yl *= fade;
-            yr *= fade;
-            --m_xfade_rem;
-        }
-
         yl *= out_g;
         yr *= out_g;
         apply_safety_rail(yl, yr, exploded, safety_gr_db);
+        apply_clickfree_swap(yl, yr);
         out_l = yl;
         out_r = yr;
     }
@@ -2787,6 +2812,10 @@ private:
     int m_active_delays{0};
     int m_xfade_rem{0};
     int m_xfade_len{1};
+    float m_xfade_hold_l{0.0f}, m_xfade_hold_r{0.0f};
+    float m_xfade_decay{0.995f};
+    float m_last_out_l{0.0f}, m_last_out_r{0.0f};
+    int m_last_os_mode{-1};
     double m_global_t{0.0};
     double m_bpm{120.0};
     double m_beat{0.0};

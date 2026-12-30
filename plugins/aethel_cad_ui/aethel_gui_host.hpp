@@ -297,8 +297,14 @@ public:
     void on_posix_fd(int fd) {
 #if !defined(_WIN32) && !defined(__APPLE__)
         if (fd == m_x11_fd && m_x11.dpy) {
-            pump_x11_events();
-            if (m_visible) render_and_blit_x11(0.008f);
+            // ONLY redraw when real user input or Expose occurred (NEVER on XPutImage NoExpose replies -> eliminates 100% CPU spin!)
+            if (pump_x11_events() && m_visible) {
+                const auto now = std::chrono::steady_clock::now();
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_x11_last_blit).count();
+                if (ms >= 15) {
+                    render_and_blit_x11(0.0f);
+                }
+            }
         }
 #else
         (void)fd;
@@ -740,6 +746,7 @@ private:
     int m_x11_fd{-1};
     bool m_has_fd{false};
     const clap_host_posix_fd_support_t *m_host_fd{nullptr};
+    std::chrono::steady_clock::time_point m_x11_last_blit{};
 
     bool load_x11_symbols() {
         if (m_x11.lib) return true;
@@ -831,14 +838,16 @@ private:
         m_x11_fd = -1;
     }
 
-    void pump_x11_events() {
-        if (!m_x11.dpy || !m_ui) return;
+    bool pump_x11_events() {
+        if (!m_x11.dpy || !m_ui) return false;
         XEventStub ev{};
         bool has_motion = false;
+        bool had_ui_event = false;
         XMotionEventStub last_motion{};
         auto flush_motion = [&]() {
             if (!has_motion) return;
             has_motion = false;
+            had_ui_event = true;
             const bool shift = (last_motion.state & 1u) != 0;
             // Safety guard: if Button1 (0x100) was released outside our X11 child window, release drag!
             if ((last_motion.state & 0x100u) == 0u) {
@@ -855,7 +864,10 @@ private:
                 continue;
             }
             flush_motion();
-            if (ev.type == 2) { // KeyPress
+            if (ev.type == 12) { // Expose
+                had_ui_event = true;
+            } else if (ev.type == 2) { // KeyPress
+                had_ui_event = true;
                 if (m_x11.XLookupString) {
                     char buf[16]{};
                     unsigned long ks = 0;
@@ -891,6 +903,7 @@ private:
                     }
                 }
             } else if (ev.type == 4) { // ButtonPress
+                had_ui_event = true;
                 const bool shift = (ev.xbutton.state & 1u) != 0;
                 const float x = static_cast<float>(ev.xbutton.x);
                 const float y = static_cast<float>(ev.xbutton.y);
@@ -902,10 +915,12 @@ private:
                 else if (ev.xbutton.button == 4) m_ui->on_mouse_wheel(x, y, +1.0f, shift);
                 else if (ev.xbutton.button == 5) m_ui->on_mouse_wheel(x, y, -1.0f, shift);
             } else if (ev.type == 5) { // ButtonRelease
+                had_ui_event = true;
                 if (ev.xbutton.button == 1) m_ui->on_mouse_up();
             }
         }
         flush_motion();
+        return had_ui_event;
     }
 
     void sync_x11_parent_geometry() {
@@ -924,6 +939,7 @@ private:
 
     void render_and_blit_x11(float dt_sec) {
         if (!m_x11.dpy || !m_x11.win || !m_x11.gc || !m_x11.img || !m_ui) return;
+        m_x11_last_blit = std::chrono::steady_clock::now();
         const int dw = m_x11.win_w;
         const int dh = m_x11.win_h;
         if (dw <= 0 || dh <= 0) return;

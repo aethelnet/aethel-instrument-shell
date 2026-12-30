@@ -239,8 +239,7 @@ jobs:
           path: dist/*-macOS-Universal.zip
 
   publish-release:
-    needs: [build-linux, build-windows, build-macos]
-    if: always() && needs.build-linux.result == 'success' && needs.build-windows.result == 'success'
+    needs: [build-linux, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -260,9 +259,9 @@ jobs:
               cp "${files[@]}" public-release/
             fi
           done
-          (cd public-release && zip -r Aethel-Lab-Free-Suite-All-Platforms.zip *-Linux-x64.zip *-Windows-x64.zip *-macOS-Universal.zip)
+          (cd public-release && zip -r Aethel-Lab-Free-Suite-All-Platforms.zip *-Linux-x64.zip *-Windows-x64.zip)
           for slug in Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM; do
-            (cd public-release && pfiles=(${slug}-Linux-x64.zip ${slug}-Windows-x64.zip ${slug}-macOS-Universal.zip) && [ ${#pfiles[@]} -gt 0 ] && zip -r "${slug}-All-Platforms.zip" "${pfiles[@]}")
+            (cd public-release && pfiles=(${slug}-Linux-x64.zip ${slug}-Windows-x64.zip) && [ ${#pfiles[@]} -gt 0 ] && zip -r "${slug}-All-Platforms.zip" "${pfiles[@]}")
           done
           for slug in Aethel-ZERFALL Aethel-ODE-COMP Aethel-KOERPER; do
             files=(artifacts/*/${slug}-*.zip)
@@ -274,7 +273,7 @@ jobs:
           gh release create "$TAG" public-release/*.zip \
             --repo "${{ github.repository }}" \
             --title "Aethel Lab Free Suite $TAG — 7 Free Berlin DSP Plugins (PREP, TRANSIENT, METER, GLASS FM, KARPLUS, Liquid ODE, RESONANZ)" \
-            --notes "Free & DRM-free release ($TAG): 7 precision Berlin DSP plugins (AUv2 / VST3 / CLAP / LV2 for macOS Universal, Windows x64 & Linux x64) — includes Win32 offscreen DIBSection BitBlt flicker fix for Windows 11 / Ableton Live 12, CAD Baukasten v3 & upgraded DIN typography." \
+            --notes "Free & DRM-free release ($TAG): 7 precision Berlin DSP plugins (VST3 / CLAP / LV2 for Windows x64 & Linux x64, plus macOS Universal AUv2/VST3/CLAP/LV2 attached asynchronously) — includes Win32 offscreen DIBSection BitBlt flicker fix (Windows 11 / Ableton Live 12), Linux X11 NoExpose CPU fix, CAD Baukasten v3 & upgraded DIN typography." \
             --latest || gh release upload "$TAG" public-release/*.zip --repo "${{ github.repository }}" --clobber
 
       - name: Upload Paid Flagship Store Packages (Workflow Artifact Only — Not Public Release)
@@ -283,3 +282,23 @@ jobs:
           name: Aethel-Paid-Flagships-Store-Upload-All-Platforms
           path: paid-store/*.zip
           retention-days: 30
+
+  publish-macos:
+    needs: [build-macos, publish-release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Aethel-Plugins-macOS-Universal
+          path: mac-artifacts
+
+      - name: Attach macOS Universal Free ZIPs to Release (Paid Flagships stay in workflow artifact only)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
+          mkdir -p mac-public
+          for slug in Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM; do
+            cp "mac-artifacts/${slug}-macOS-Universal.zip" mac-public/
+          done
+          gh release upload "$TAG" mac-public/*.zip --repo "${{ github.repository }}" --clobber

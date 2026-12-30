@@ -426,6 +426,11 @@ struct AethelFormelPlug {
                 }
             }
             scope_gen = 0; // force curve refresh
+            // Notify DAW host (Renoise/Bitwig/Reaper) so P1..P6 automation & LFO labels rename live!
+            if (host && host_params && host_params->rescan) {
+                host_params->rescan(host, CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_TEXT |
+                                          (snap_var_defaults ? CLAP_PARAM_RESCAN_VALUES : 0u));
+            }
             return true;
         }
         last_compile_status = std::string("ERR / ") + cf.error_msg;
