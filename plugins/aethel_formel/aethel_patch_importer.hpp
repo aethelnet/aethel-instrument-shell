@@ -436,8 +436,17 @@ struct GraphLowerer {
 
         // --- Inputs & Sources ---
         if (op == "adc~" || op == "in" || op == "in~" || op == "ezadc~") {
-            detected_fx = true;
-            res = "x";
+            std::string all_args;
+            for (const auto &a : b.args) all_args += " " + to_lower(a);
+            if (all_args.find("freq") != std::string::npos || all_args.find("pitch") != std::string::npos ||
+                all_args.find("hz") != std::string::npos) {
+                res = "freq";
+            } else if (all_args.find("gate") != std::string::npos || all_args.find("trig") != std::string::npos) {
+                res = "gate";
+            } else {
+                detected_fx = true;
+                res = "x";
+            }
         } else if (op == "notein" || op == "midiin") {
             res = "note";
         } else if (op == "mtof" || op == "mtof~") {
@@ -1914,25 +1923,38 @@ struct FaustLowerer {
     }
 
     static std::string strip_comments(const std::string &src) {
+        // First strip any `<mdoc>...</mdoc>` Faust math documentation blocks
+        std::string no_mdoc;
+        no_mdoc.reserve(src.size());
+        for (size_t i = 0; i < src.size(); ) {
+            if (src.compare(i, 6, "<mdoc>") == 0) {
+                const size_t end = src.find("</mdoc>", i + 6);
+                if (end == std::string::npos) break;
+                i = end + 7;
+                no_mdoc.push_back('\n');
+            } else {
+                no_mdoc.push_back(src[i++]);
+            }
+        }
         std::string out;
-        out.reserve(src.size());
+        out.reserve(no_mdoc.size());
         bool in_str = false;
-        for (size_t i = 0; i < src.size(); ++i) {
-            const char ch = src[i];
+        for (size_t i = 0; i < no_mdoc.size(); ++i) {
+            const char ch = no_mdoc[i];
             if (in_str) {
                 out.push_back(ch);
-                if (ch == '"' && (i == 0 || src[i - 1] != '\\')) in_str = false;
+                if (ch == '"' && (i == 0 || no_mdoc[i - 1] != '\\')) in_str = false;
                 continue;
             }
             if (ch == '"') {
                 in_str = true;
                 out.push_back(ch);
-            } else if (ch == '/' && i + 1 < src.size() && src[i + 1] == '/') {
-                while (i < src.size() && src[i] != '\n') ++i;
+            } else if (ch == '/' && i + 1 < no_mdoc.size() && no_mdoc[i + 1] == '/') {
+                while (i < no_mdoc.size() && no_mdoc[i] != '\n') ++i;
                 out.push_back('\n');
-            } else if (ch == '/' && i + 1 < src.size() && src[i + 1] == '*') {
+            } else if (ch == '/' && i + 1 < no_mdoc.size() && no_mdoc[i + 1] == '*') {
                 i += 2;
-                while (i + 1 < src.size() && !(src[i] == '*' && src[i + 1] == '/')) ++i;
+                while (i + 1 < no_mdoc.size() && !(no_mdoc[i] == '*' && no_mdoc[i + 1] == '/')) ++i;
                 ++i;
                 out.push_back(' ');
             } else {
@@ -2348,10 +2370,24 @@ struct FaustLowerer {
         }
         const std::string fl = to_lower(fn);
 
+        // Iterators: `par(i, N, body)`, `sum(i, N, body)`, `seq(i, N, body)`, `prod(i, N, body)`
+        if ((fl == "par" || fl == "sum" || fl == "seq" || fl == "prod") && has_args) {
+            auto a = split_args_balanced(expr.substr(lp + 1, expr.size() - lp - 2), ',');
+            if (a.size() >= 3) {
+                double n_d = 1.0;
+                const int n = is_number_str(trim(a[1]), &n_d) ? std::clamp(static_cast<int>(n_d), 1, 4) : 1;
+                const int body_ar = estimate_arity(a[2], env, depth + 1);
+                if (fl == "par") return std::min(2, body_ar * n);
+                if (fl == "seq") return body_ar;
+                return body_ar;
+            }
+            return 0;
+        }
         // Generators / UI / constants -> 0 inputs
         if (fl == "hslider" || fl == "vslider" || fl == "nentry" || fl == "checkbox" || fl == "button" ||
             fl.rfind("os.", 0) == 0 || fl.rfind("no.", 0) == 0 || fl.rfind("en.", 0) == 0 ||
-            fl.rfind("pm.", 0) == 0 || fl == "ma.pi" || fl == "ma.sr" || fl == "ma.t" || fl == "ma.epsilon" ||
+            fl.rfind("pm.", 0) == 0 || fl == "dm.sawtooth_demo" || fl == "dm.virtual_analog_oscillator_demo" ||
+            fl == "ma.pi" || fl == "ma.sr" || fl == "ma.t" || fl == "ma.epsilon" ||
             fl == "ba.tempo" || fl == "ba.beat" || fl == "ba.midikey2hz" || fl == "ba.db2linear" ||
             fl == "ba.sec2samp" || fl == "ba.samp2sec" || fl == "ba.tau2pole") {
             return 0;
@@ -2361,11 +2397,18 @@ struct FaustLowerer {
             double n = 1.0;
             if (is_number_str(expr.substr(lp + 1, expr.size() - lp - 2), &n)) return std::clamp(static_cast<int>(n), 1, 4);
         }
-        if (fl == "dm.zita_light" || fl == "re.zita_rev1" || fl == "dm.freeverb_demo" || fl == "re.stereo_freeverb") return 2;
+        if (fl == "dm.zita_light" || fl == "re.zita_rev1" || fl == "dm.zita_rev1" ||
+            fl == "dm.freeverb_demo" || fl == "re.stereo_freeverb" ||
+            fl == "dm.dattorro_rev_demo" || fl == "dm.greyhole_demo" ||
+            fl == "dm.jpverb_demo" || fl == "dm.springreverb_demo" ||
+            fl == "dm.compressor_demo" || fl == "dm.gate_demo" || fl == "co.compressor_stereo") return 2;
         // Signal processors (filters, delays, shapers, smoothers, unary math as block) -> 1 input
         if (fl.rfind("fi.", 0) == 0 || fl.rfind("ve.", 0) == 0 || fl.rfind("ef.", 0) == 0 ||
             fl.rfind("aa.", 0) == 0 || fl.rfind("de.", 0) == 0 || fl.rfind("si.", 0) == 0 ||
             fl.rfind("an.", 0) == 0 || fl.rfind("re.", 0) == 0 || fl.rfind("dm.", 0) == 0 ||
+            fl.rfind("co.", 0) == 0 || fl.rfind("pf.", 0) == 0 ||
+            fl == "lpf" || fl == "hpf" || fl == "bpf" || fl == "apf" ||
+            fl == "highshelf" || fl == "lowshelf" || fl == "peaknotch" ||
             fl == "ba.sandh" || fl == "ba.latch" || fl == "ba.bypass1") {
             return 1;
         }
@@ -2483,6 +2526,11 @@ struct FaustLowerer {
 
         // 4. Recursive composition `A ~ B` (tightest of the 5 Faust block-diagram operators!)
         if (auto parts = split_top_op(expr, "~"); parts.size() >= 2) {
+            // Classic Faust 32-bit LCG noise idiom `+(12345)~*(1103515245)` -> native `noise()`!
+            if (expr.find("1103515245") != std::string::npos) {
+                has_osc = true;
+                return {"(noise() * 2147483647)"};
+            }
             std::string lhs = parts[0];
             for (size_t k = 1; k < parts.size(); ++k) {
                 const std::string &rhs = parts[k];
@@ -2671,6 +2719,49 @@ struct FaustLowerer {
             return "x";
         };
 
+        // --- Faust Iterators: par(i, N, e), sum(i, N, e), seq(i, N, e), prod(i, N, e) ---
+        if ((fl == "par" || fl == "sum" || fl == "seq" || fl == "prod") && raw_args.size() >= 3) {
+            const std::string ivar = trim(raw_args[0]);
+            double n_d = 1.0;
+            is_eval_num(eval_scalar(raw_args[1], env), &n_d);
+            const int max_n = (fl == "par") ? 2 : ((fl == "sum") ? 4 : 3);
+            const int n = std::clamp(static_cast<int>(std::round(n_d)), 1, max_n);
+            const std::string &body = raw_args[2];
+            if (fl == "par") {
+                Wires out;
+                for (int i = 0; i < n; ++i) {
+                    std::map<std::string, std::string> b{{ivar, std::to_string(i)}};
+                    Wires sub_in;
+                    if (static_cast<size_t>(i) < in_wires.size()) sub_in.push_back(in_wires[static_cast<size_t>(i)]);
+                    else if (!in_wires.empty()) sub_in.push_back(in_wires[0]);
+                    auto r = eval(subst_params(body, b), sub_in, env);
+                    for (auto &w : r) out.push_back(std::move(w));
+                }
+                return out;
+            }
+            if (fl == "seq") {
+                Wires cur = in_wires;
+                for (int i = 0; i < n; ++i) {
+                    std::map<std::string, std::string> b{{ivar, std::to_string(i)}};
+                    cur = eval(subst_params(body, b), cur, env);
+                    for (auto &w : cur) w = maybe_materialize(w);
+                }
+                return cur;
+            }
+            // `sum` or `prod`
+            std::string acc;
+            for (int i = 0; i < n; ++i) {
+                std::map<std::string, std::string> b{{ivar, std::to_string(i)}};
+                auto r = eval(subst_params(body, b), in_wires, env);
+                const std::string term = r.empty() ? (fl == "prod" ? "1" : "0") : r[0];
+                if (acc.empty()) acc = term;
+                else acc = "(" + acc + (fl == "prod" ? " * " : " + ") + term + ")";
+            }
+            return {acc.empty() ? "0" : acc};
+        }
+        if (fl == "int" && raw_args.size() >= 1) return {"floor(" + arg_eval(0, "0") + ")"};
+        if (fl == "float" && raw_args.size() >= 1) return {arg_eval(0, "0")};
+
         // --- Faust UI Primitives -> Auto-Generated Automatable P1..P6 Sliders! ---
         if (fl == "hslider" || fl == "vslider" || fl == "nentry") {
             const std::string label = clean_ui_label(raw_args.size() > 0 ? raw_args[0] : "ctrl");
@@ -2679,9 +2770,11 @@ struct FaustLowerer {
             if (raw_args.size() > 2) is_eval_num(eval_scalar(raw_args[2], env), &lo);
             if (raw_args.size() > 3) is_eval_num(eval_scalar(raw_args[3], env), &hi);
             const std::string ll = to_lower(label);
-            // Standard Faust poly MIDI convention: `freq` slider in Synth mode binds to poly MIDI `freq`!
-            if (!hint_fx && !detected_fx && (ll == "freq" || ll == "frequency" || ll == "pitch" || ll == "midi_freq") &&
-                (!std::isfinite(hi) || hi <= 5000.0)) {
+            // Standard Faust poly MIDI convention: `freq` slider in Synth mode with real Hz range (hi >= 200)
+            // binds to poly MIDI `freq`! Normalized 0..1 sliders (e.g. diodeLadder `normFreq`) stay automatable dials!
+            const bool looks_midi_hz = (!std::isfinite(hi) || hi >= 200.0) && (!std::isfinite(lo) || lo >= 5.0);
+            if (!hint_fx && !detected_fx && looks_midi_hz &&
+                (ll == "freq" || ll == "frequency" || ll == "pitch" || ll == "midi_freq")) {
                 return {"freq"};
             }
             if (!hint_fx && !detected_fx && ll == "gate") return {"gate"};
@@ -2880,10 +2973,25 @@ struct FaustLowerer {
             if (raw_args.size() >= 2) return {"clip(" + xin() + ", " + arg_eval(0, "-1") + ", " + arg_eval(1, "1") + ")"};
             return {"adaa_clip(" + xin() + ")"};
         }
-        if (fl == "ef.echo") {
-            const std::string d  = arg_eval(1, "0.25");
-            const std::string fb = arg_eval(2, "0.55");
+        if (fl == "ef.echo" || fl == "ef.echo1s") {
+            const std::string d  = (fl == "ef.echo" && raw_args.size() >= 2) ? arg_eval(1, "0.16") : (reg.bind("delay_ms", 160, 12, 320) + "*0.001");
+            const std::string fb = (fl == "ef.echo" && raw_args.size() >= 3) ? arg_eval(2, "0.55") : reg.bind("feedback", 0.55, 0.05, 0.90);
             return {"comb(" + xin() + ", clamp((" + d + ")*1000, 1, 320), clamp(" + fb + ", 0, 0.92), 5200)"};
+        }
+        // Classic maxmsp.lib filter functions: LPF(x, F, G, Q), HPF, BPF, APF, highShelf, lowShelf, peaknotch
+        if (fl == "lpf" || fl == "hpf" || fl == "bpf" || fl == "apf" ||
+            fl == "highshelf" || fl == "lowshelf" || fl == "peaknotch") {
+            const std::string x_s = raw_args.size() >= 1 ? arg_eval(0, "x") : xin();
+            const std::string f_s = arg_eval(1, "1200");
+            const std::string g_s = arg_eval(2, "0");
+            const std::string q_s = arg_eval(3, "1.2");
+            if (fl == "lpf") return {"(lp(" + x_s + ", " + f_s + ", clamp(" + q_s + ", 0.3, 8)) * db(" + g_s + "))"};
+            if (fl == "hpf") return {"(hp(" + x_s + ", " + f_s + ", clamp(" + q_s + ", 0.3, 8)) * db(" + g_s + "))"};
+            if (fl == "bpf") return {"(bp(" + x_s + ", " + f_s + ", clamp(" + q_s + ", 0.3, 8)) * db(" + g_s + "))"};
+            if (fl == "apf") return {"(ap(" + x_s + ", " + f_s + ") * db(" + g_s + "))"};
+            if (fl == "highshelf") return {"shelf_hi(" + x_s + ", " + f_s + ", " + g_s + ")"};
+            if (fl == "lowshelf")  return {"shelf_lo(" + x_s + ", " + f_s + ", " + g_s + ")"};
+            return {"peak(" + x_s + ", " + f_s + ", clamp(" + q_s + ", 0.3, 8), " + g_s + ")"};
         }
         if (fl == "de.delay" || fl == "de.fdelay" || fl == "de.fdelay1" || fl == "de.fdelay2" ||
             fl == "de.fdelay3" || fl == "de.fdelay4" || fl == "de.fdelayltv" || fl == "de.sdelay") {
@@ -2892,24 +3000,45 @@ struct FaustLowerer {
             return {"delay(" + xin() + ", clamp((" + d + ")*1000/sr, 0.5, 320))"};
         }
         if (fl == "re.mono_freeverb" || fl == "dm.freeverb_demo" || fl == "re.stereo_freeverb" ||
-            fl == "dm.zita_light" || fl == "re.zita_rev1") {
+            fl == "dm.zita_light" || fl == "re.zita_rev1" || fl == "dm.zita_rev1" ||
+            fl == "dm.dattorro_rev_demo" || fl == "dm.greyhole_demo" ||
+            fl == "dm.jpverb_demo" || fl == "dm.springreverb_demo") {
             const std::string l_in = in_wires.size() > 0 ? in_wires[0] : (detected_fx = true, std::string("x"));
             const std::string r_in = in_wires.size() > 1 ? in_wires[1] : l_in;
-            const std::string fb = (fl == "re.mono_freeverb" && raw_args.size() >= 1) ? arg_eval(0, "0.78") : "0.78";
-            if (in_wires.size() >= 2 || fl == "dm.zita_light" || fl == "re.zita_rev1" || fl == "re.stereo_freeverb") {
-                return {
-                    "apf(comb(" + l_in + ", 47.3, clamp(" + fb + ", 0.1, 0.92), 4200), 19.1, 0.62)",
-                    "apf(comb(" + r_in + ", 53.7, clamp(" + fb + ", 0.1, 0.92), 3900), 23.3, 0.62)"
-                };
-            }
-            return {"apf(comb(" + l_in + ", 47.3, clamp(" + fb + ", 0.1, 0.92), 4200), 19.1, 0.62)"};
+            const std::string fb  = (fl == "re.mono_freeverb" && raw_args.size() >= 1) ? arg_eval(0, "0.78") : reg.bind("decay", 0.78, 0.15, 0.93);
+            const std::string dmp = reg.bind("damp", 4200, 600, 11000);
+            const std::string wet = reg.bind("mix", 0.45, 0.0, 1.0);
+            const std::string wl  = "mix(" + l_in + ", apf(comb(" + l_in + ", 47.3, clamp(" + fb + ", 0.1, 0.93), " + dmp + "), 19.1, 0.62), " + wet + ")";
+            const std::string wr  = "mix(" + r_in + ", apf(comb(" + r_in + ", 53.7, clamp(" + fb + ", 0.1, 0.93), " + dmp + "), 23.3, 0.62), " + wet + ")";
+            if (in_wires.size() >= 2 || fl != "re.mono_freeverb") return {wl, wr};
+            return {wl};
+        }
+        if (fl == "dm.compressor_demo" || fl == "dm.gate_demo" || fl == "co.compressor_mono" || fl == "co.compressor_stereo") {
+            const std::string l_in = in_wires.size() > 0 ? in_wires[0] : (detected_fx = true, std::string("x"));
+            const std::string thr  = reg.bind("thresh", 0.25, 0.05, 0.9);
+            const std::string amt  = reg.bind("ratio", 3.5, 1.0, 10.0);
+            const std::string mkp  = reg.bind("makeup", 1.4, 0.5, 3.0);
+            return {"((" + l_in + " / (1 + max(0, envf(" + l_in + ", 8, 90) - " + thr + ") * " + amt + ")) * " + mkp + ")"};
+        }
+        if (fl == "dm.crybaby_demo" || fl == "ve.crybaby") {
+            const std::string wah = (fl == "ve.crybaby" && raw_args.size() >= 1) ? arg_eval(0, "0.5") : reg.bind("wah", 0.5, 0.0, 1.0);
+            return {"bp(" + xin() + ", 350 + clamp(" + wah + ", 0, 1)*2200, 3.2)"};
+        }
+        if (fl == "dm.sawtooth_demo" || fl == "dm.virtual_analog_oscillator_demo") {
+            has_osc = true;
+            const std::string cut = reg.bind("cutoff", 2200, 120, 11000);
+            const std::string res = reg.bind("res", 1.4, 0.3, 3.5);
+            const std::string pw  = reg.bind("width", 0.45, 0.08, 0.92);
+            return {"lp((saw(ph(freq)) + pulse(ph(freq), " + pw + ")) * 0.5, " + cut + ", " + res + ")"};
         }
         if (fl == "dm.cubicnl_demo") return {"adaa_tanh((" + xin() + ") * " + reg.bind("drive", 2.8, 0.5, 8.0) + ")"};
         if (fl == "dm.moog_vcf_demo") {
             return {"ladder(" + xin() + ", " + reg.bind("cutoff", 1400, 80, 10000) + ", " + reg.bind("res", 1.8, 0.2, 3.6) + ")"};
         }
-        if (fl == "dm.flanger_demo" || fl == "dm.phaser2_demo") {
-            return {"(" + xin() + " + delay(" + xin() + ", 4 + 3*sin(tau*ph(" + reg.bind("rate", 0.6, 0.05, 8.0) + ")))) * 0.65"};
+        if (fl == "dm.flanger_demo" || fl == "dm.phaser2_demo" || fl.rfind("pf.", 0) == 0) {
+            const std::string rate = reg.bind("rate", 0.6, 0.05, 8.0);
+            const std::string dep  = reg.bind("depth", 3.5, 0.5, 12.0);
+            return {"(" + xin() + " + delay(" + xin() + ", 1.5 + " + dep + "*(0.5 + 0.5*sin(tau*ph(" + rate + "))))) * 0.65"};
         }
 
         // --- stdfaust.lib Signals, Basics, Math & Analysis (`si.*`, `ba.*`, `ma.*`, `an.*`) ---

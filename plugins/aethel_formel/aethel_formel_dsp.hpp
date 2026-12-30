@@ -244,7 +244,7 @@ static constexpr int kEvalStackSize    = 64;
 
 struct CompiledFormula {
     bool valid{false};
-    char source[1024]{};
+    char source[2048]{};
     char error_msg[128]{};
     int error_col{0};
     int num_ops{0};
@@ -391,9 +391,9 @@ private:
 
     static std::string sanitize_source(const std::string &s) {
         std::string r;
-        r.reserve(std::min<size_t>(s.size(), 1000));
+        r.reserve(std::min<size_t>(s.size(), 2000));
         bool in_comment = false;
-        for (size_t i = 0; i < s.size() && r.size() < 980; ++i) {
+        for (size_t i = 0; i < s.size() && r.size() < 2000; ++i) {
             const char ch = s[i];
             if (ch == '\r') continue;
             if (ch == '\n') {
