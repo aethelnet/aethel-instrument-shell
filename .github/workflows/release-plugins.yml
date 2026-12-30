@@ -152,7 +152,7 @@ jobs:
 
   build-macos:
     name: macOS Universal arm64+x86_64 (AUv2 + VST3 + CLAP + LV2)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -240,6 +240,7 @@ jobs:
 
   publish-release:
     needs: [build-linux, build-windows, build-macos]
+    if: always() && needs.build-linux.result == 'success' && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -250,33 +251,30 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          shopt -s nullglob
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
           mkdir -p public-release paid-store
-          cp artifacts/*/Aethel-Liquid-ODE-*.zip public-release/
-          cp artifacts/*/Aethel-RESONANZ-*.zip public-release/
-          cp artifacts/*/Aethel-METER-*.zip public-release/
-          cp artifacts/*/Aethel-PREP-*.zip public-release/
-          cp artifacts/*/Aethel-TRANSIENT-*.zip public-release/
-          cp artifacts/*/Aethel-KARPLUS-*.zip public-release/
-          cp artifacts/*/Aethel-GLASS-FM-*.zip public-release/
-          cp artifacts/*/Aethel-ZERFALL-*.zip paid-store/
-          cp artifacts/*/Aethel-ODE-COMP-*.zip paid-store/
-          cp artifacts/*/Aethel-KOERPER-*.zip paid-store/
-          (cd public-release && zip -r Aethel-Liquid-ODE-All-Platforms.zip Aethel-Liquid-ODE-*.zip)
-          (cd public-release && zip -r Aethel-RESONANZ-All-Platforms.zip Aethel-RESONANZ-*.zip)
-          (cd public-release && zip -r Aethel-METER-All-Platforms.zip Aethel-METER-*.zip)
-          (cd public-release && zip -r Aethel-PREP-All-Platforms.zip Aethel-PREP-*.zip)
-          (cd public-release && zip -r Aethel-TRANSIENT-All-Platforms.zip Aethel-TRANSIENT-*.zip)
-          (cd public-release && zip -r Aethel-KARPLUS-All-Platforms.zip Aethel-KARPLUS-*.zip)
-          (cd public-release && zip -r Aethel-GLASS-FM-All-Platforms.zip Aethel-GLASS-FM-*.zip)
-          (cd public-release && zip -r Aethel-Lab-Free-Suite-All-Platforms.zip Aethel-Liquid-ODE-*.zip Aethel-RESONANZ-*.zip Aethel-METER-*.zip Aethel-PREP-*.zip Aethel-TRANSIENT-*.zip Aethel-KARPLUS-*.zip Aethel-GLASS-FM-*.zip)
-          (cd paid-store && zip -r Aethel-ZERFALL-All-Platforms.zip Aethel-ZERFALL-*.zip)
-          (cd paid-store && zip -r Aethel-ODE-COMP-All-Platforms.zip Aethel-ODE-COMP-*.zip)
-          (cd paid-store && zip -r Aethel-KOERPER-All-Platforms.zip Aethel-KOERPER-*.zip)
+          for slug in Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM; do
+            files=(artifacts/*/${slug}-*.zip)
+            if [ ${#files[@]} -gt 0 ]; then
+              cp "${files[@]}" public-release/
+            fi
+          done
+          (cd public-release && zip -r Aethel-Lab-Free-Suite-All-Platforms.zip *-Linux-x64.zip *-Windows-x64.zip *-macOS-Universal.zip)
+          for slug in Aethel-Liquid-ODE Aethel-RESONANZ Aethel-METER Aethel-PREP Aethel-TRANSIENT Aethel-KARPLUS Aethel-GLASS-FM; do
+            (cd public-release && pfiles=(${slug}-Linux-x64.zip ${slug}-Windows-x64.zip ${slug}-macOS-Universal.zip) && [ ${#pfiles[@]} -gt 0 ] && zip -r "${slug}-All-Platforms.zip" "${pfiles[@]}")
+          done
+          for slug in Aethel-ZERFALL Aethel-ODE-COMP Aethel-KOERPER; do
+            files=(artifacts/*/${slug}-*.zip)
+            if [ ${#files[@]} -gt 0 ]; then
+              cp "${files[@]}" paid-store/
+              (cd paid-store && zip -r "${slug}-All-Platforms.zip" ${slug}-*.zip)
+            fi
+          done
           gh release create "$TAG" public-release/*.zip \
             --repo "${{ github.repository }}" \
             --title "Aethel Lab Free Suite $TAG — 7 Free Berlin DSP Plugins (PREP, TRANSIENT, METER, GLASS FM, KARPLUS, Liquid ODE, RESONANZ)" \
-            --notes "Free & DRM-free release ($TAG): 7 precision Berlin DSP plugins (AUv2 / VST3 / CLAP / LV2 for macOS Universal, Windows x64 & Linux x64) — P05 Aethel PREP (1-Slot Mix-Prep & Repair Console), P07 Aethel TRANSIENT (LR4 Sub-Anchor Transient Shaper), P04 Aethel METER (BS.1770 LUFS/4xTP/FFT/Vectorscope), S02 Aethel GLASS FM (8-Voice TZFM Synth), S01 Aethel KARPLUS (8-Voice Waveguide Synth), P01 Liquid ODE & P02 RESONANZ." \
+            --notes "Free & DRM-free release ($TAG): 7 precision Berlin DSP plugins (AUv2 / VST3 / CLAP / LV2 for macOS Universal, Windows x64 & Linux x64) — includes Win32 offscreen DIBSection BitBlt flicker fix for Windows 11 / Ableton Live 12, CAD Baukasten v3 & upgraded DIN typography." \
             --latest || gh release upload "$TAG" public-release/*.zip --repo "${{ github.repository }}" --clobber
 
       - name: Upload Paid Flagship Store Packages (Workflow Artifact Only — Not Public Release)
