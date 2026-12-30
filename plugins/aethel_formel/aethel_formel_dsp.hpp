@@ -1911,14 +1911,15 @@ inline std::vector<FormelEntry> load_formula_packs_from_dir(const std::filesyste
     }
 
     // Also auto-discover & transpile Pure Data (.pd), SuperCollider (.scd),
-    // Max/gen~ (.gendsp/.maxpat) & Csound (.csd) patches dropped into dir or dir/imports!
+    // Max/gen~ (.gendsp/.maxpat), Csound (.csd) & Faust (.dsp) patches dropped into dir or dir/imports!
     auto scan_foreign_dir = [&](const fs::path &fdir) {
         if (!fs::exists(fdir, ec) || !fs::is_directory(fdir, ec)) return;
         std::vector<fs::path> foreign;
         for (const auto &de : fs::directory_iterator(fdir, ec)) {
             if (!de.is_regular_file(ec)) continue;
             const std::string ext = importer_detail::to_lower(de.path().extension().string());
-            if (ext == ".pd" || ext == ".scd" || ext == ".gendsp" || ext == ".maxpat" || ext == ".csd" || ext == ".orc") {
+            if (ext == ".pd" || ext == ".scd" || ext == ".gendsp" || ext == ".maxpat" ||
+                ext == ".csd" || ext == ".orc" || ext == ".dsp") {
                 foreign.push_back(de.path());
             }
         }
@@ -1936,7 +1937,8 @@ inline std::vector<FormelEntry> load_formula_packs_from_dir(const std::filesyste
             FormelEntry e{};
             const std::string tag = (imp.format == PatchFormat::PureData) ? "PD"
                 : (imp.format == PatchFormat::MaxGen ? "MAX"
-                : (imp.format == PatchFormat::SuperCollider ? "SC" : "CSD"));
+                : (imp.format == PatchFormat::SuperCollider ? "SC"
+                : (imp.format == PatchFormat::Faust ? "FAUST" : "CSD")));
             std::string stem = fp.stem().string();
             for (char &ch : stem) ch = (ch == '_' || ch == '-') ? ' ' : static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
             e.name = "09 IMPORT / " + tag + ": " + stem;
@@ -2076,7 +2078,7 @@ inline bool append_user_formula(const FormelEntry &entry) {
 inline bool is_supported_import_extension(const std::string &ext_lower) {
     return ext_lower == ".pd" || ext_lower == ".maxpat" || ext_lower == ".gendsp" ||
            ext_lower == ".scd" || ext_lower == ".csd" || ext_lower == ".orc" ||
-           ext_lower == ".aethel";
+           ext_lower == ".dsp" || ext_lower == ".aethel";
 }
 
 inline std::string url_decode_file_uri(const std::string &raw) {

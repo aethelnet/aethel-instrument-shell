@@ -23,8 +23,10 @@ namespace aethel_formel {
 //   2. Max/MSP & gen~ (.gendsp / .maxpat) — JSON boxes + patchline graph
 //   3. SuperCollider (.scd)   — SynthDef / UGen graphs & method chains
 //   4. Csound (.csd / .orc)   — <CsInstruments> / instr ... endin orchestra
+//   5. Faust (.dsp)           — Functional block-diagram algebra (:, ,, <:, :>, ~)
+//                               + stdfaust.lib + hslider/vslider/nentry auto-UI
 //
-// Lowers ALL 4 formats into ONE Canonical DSP Graph IR, distilling up to 6
+// Lowers ALL 5 formats into ONE Canonical DSP Graph IR, distilling up to 6
 // expressive macro dials with musical ranges, then emits BOTH:
 //   - Valid, hardware-safe Aethel FORMEL SSA code (renders directly inside
 //     CAD Baukasten v3 Modular Signal-Flow Rack + Braun Precision Dials!)
@@ -37,7 +39,8 @@ enum class PatchFormat : uint8_t {
     PureData      = 1,
     MaxGen        = 2,
     SuperCollider = 3,
-    Csound        = 4
+    Csound        = 4,
+    Faust         = 5
 };
 
 struct IrMacroParam {
@@ -1871,6 +1874,1238 @@ inline PatchImportResult import_csound(const std::string &src, bool hint_fx) {
     return out;
 }
 
+// ============================================================================
+// Frontend 5: Faust (.dsp) Functional Block-Diagram Transpiler
+// Supports:
+//   - import("stdfaust.lib"), declare name "...", // & /* */ comments
+//   - Top-level & local `with { ... }` definitions + user functions fn(a, b)
+//   - Faust block-diagram algebra: `~` (recursive), `,` (parallel), `:` (seq),
+//     `<:` (split), `:>` (merge), partial ops `*(k)`/`+(k)`/`-(k)`/`/(k)`,
+//     wire primitives `_`, `!`, `mem`, `@(n)`, lambdas `\(x).(expr)`
+//   - UI controls: hslider / vslider / nentry / checkbox / button (strips
+//     group paths & `[unit:...]` / `[style:...]` metadata, preserves exact
+//     [min..max=init] ranges for auto-generated automatable P1..P6 sliders!)
+//   - stdfaust.lib: os.*, no.*, fi.*, ve.*, ef.*, aa.*, de.*, en.*, si.*,
+//     ba.*, ma.*, an.*, re.*, dm.*
+// ============================================================================
+struct FaustDef {
+    std::vector<std::string> params;
+    std::string body;
+};
+
+struct FaustLowerer {
+    std::map<std::string, FaustDef> defs;
+    ParamRegistry reg;
+    std::vector<IrStage> stages;
+    std::set<std::string> stage_vars;            // materialized SSA stage identifiers
+    std::map<std::string, std::string> ui_cache; // dedupe identical UI slider defs
+    bool hint_fx{false};
+    bool detected_fx{false};
+    bool has_env{false};
+    bool has_osc{false};
+    int var_counter{0};
+    int eval_depth{0};
+    int raw_ops{0};
+
+    using Wires = std::vector<std::string>;
+
+    std::string next_var(const char *pfx) {
+        return std::string(pfx) + std::to_string(++var_counter);
+    }
+
+    static std::string strip_comments(const std::string &src) {
+        std::string out;
+        out.reserve(src.size());
+        bool in_str = false;
+        for (size_t i = 0; i < src.size(); ++i) {
+            const char ch = src[i];
+            if (in_str) {
+                out.push_back(ch);
+                if (ch == '"' && (i == 0 || src[i - 1] != '\\')) in_str = false;
+                continue;
+            }
+            if (ch == '"') {
+                in_str = true;
+                out.push_back(ch);
+            } else if (ch == '/' && i + 1 < src.size() && src[i + 1] == '/') {
+                while (i < src.size() && src[i] != '\n') ++i;
+                out.push_back('\n');
+            } else if (ch == '/' && i + 1 < src.size() && src[i + 1] == '*') {
+                i += 2;
+                while (i + 1 < src.size() && !(src[i] == '*' && src[i + 1] == '/')) ++i;
+                ++i;
+                out.push_back(' ');
+            } else {
+                out.push_back(ch);
+            }
+        }
+        return out;
+    }
+
+    // Strip surrounding balanced parentheses `((expr))` -> `expr`
+    static std::string strip_outer_parens(std::string s) {
+        s = trim(s);
+        while (s.size() >= 2 && s.front() == '(' && s.back() == ')') {
+            int d = 0;
+            bool in_str = false;
+            bool wraps_all = true;
+            for (size_t i = 0; i < s.size(); ++i) {
+                const char ch = s[i];
+                if (ch == '"' && (i == 0 || s[i - 1] != '\\')) in_str = !in_str;
+                if (!in_str) {
+                    if (ch == '(') ++d;
+                    else if (ch == ')') {
+                        --d;
+                        if (d == 0 && i + 1 < s.size()) { wraps_all = false; break; }
+                    }
+                }
+            }
+            if (!wraps_all) break;
+            s = trim(s.substr(1, s.size() - 2));
+        }
+        return s;
+    }
+
+    // Clean Faust UI label: `"h:Filter/[0]cutoff[unit:Hz][scale:log]"` -> `"cutoff"`
+    static std::string clean_ui_label(std::string raw) {
+        raw = trim(raw);
+        if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"') {
+            raw = raw.substr(1, raw.size() - 2);
+        }
+        // Take last path segment after `/`
+        const size_t slash = raw.rfind('/');
+        if (slash != std::string::npos) raw = raw.substr(slash + 1);
+        // Strip all `[...]` metadata / ordering tags
+        std::string clean;
+        int br = 0;
+        for (char ch : raw) {
+            if (ch == '[') ++br;
+            else if (ch == ']') br = std::max(0, br - 1);
+            else if (br == 0) clean.push_back(ch);
+        }
+        // Strip leading `h:` / `v:` / `t:` if present
+        if (clean.size() > 2 && clean[1] == ':' &&
+            (clean[0] == 'h' || clean[0] == 'v' || clean[0] == 't')) {
+            clean = clean.substr(2);
+        }
+        clean = trim(clean);
+        return clean.empty() ? "ctrl" : clean;
+    }
+
+    static bool is_ident_char(char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    }
+
+    static bool is_pure_ident(const std::string &s) {
+        if (s.empty()) return false;
+        if (!(std::isalpha(static_cast<unsigned char>(s[0])) || s[0] == '_')) return false;
+        for (char c : s) {
+            if (!is_ident_char(c) && c != '.') return false;
+        }
+        return true;
+    }
+
+    static bool is_trivial_atom(const std::string &expr) {
+        const std::string s = trim(expr);
+        if (s.empty()) return true;
+        if (is_number_str(s)) return true;
+        if (is_pure_ident(s)) return true;
+        // Parameter declaration `name[lo..hi=def]` is also atomic!
+        const size_t lb = s.find('[');
+        if (lb != std::string::npos && s.back() == ']' && is_pure_ident(s.substr(0, lb))) return true;
+        return false;
+    }
+
+    std::string maybe_materialize(const std::string &expr, const char *hint_pfx = nullptr) {
+        const std::string s = trim(expr);
+        if (is_trivial_atom(s) || stages.size() >= 22) return s;
+        // Only materialize expressions with real DSP calls or substantial complexity
+        const std::string low = to_lower(s);
+        const char *pfx = hint_pfx;
+        if (!pfx) {
+            if (low.find("ladder(") != std::string::npos || low.find("lp(") != std::string::npos ||
+                low.find("hp(") != std::string::npos || low.find("bp(") != std::string::npos ||
+                low.find("notch(") != std::string::npos || low.find("peak(") != std::string::npos ||
+                low.find("shelf_") != std::string::npos) pfx = "flt";
+            else if (low.find("comb(") != std::string::npos || low.find("delay(") != std::string::npos ||
+                     low.find("apf(") != std::string::npos) pfx = "dly";
+            else if (low.find("adaa_") != std::string::npos || low.find("clip(") != std::string::npos ||
+                     low.find("crush(") != std::string::npos || low.find("fold(") != std::string::npos) pfx = "sat";
+            else if (low.find("saw(") != std::string::npos || low.find("pulse(") != std::string::npos ||
+                     low.find("tri(") != std::string::npos || low.find("sin(tau*ph(") != std::string::npos ||
+                     low.find("noise()") != std::string::npos) pfx = "osc";
+            else if (s.size() > 72) pfx = "s";
+            else return s;
+        }
+        const std::string vname = next_var(pfx);
+        IrStage st{};
+        st.id = vname;
+        st.expr = s;
+        st.role = infer_stage_role(s, false);
+        st.feedback = (low.find("comb(") != std::string::npos || low.find("apf(") != std::string::npos ||
+                       low.find("prev") != std::string::npos);
+        stages.push_back(std::move(st));
+        stage_vars.insert(vname);
+        return vname;
+    }
+
+    // Parse a block of `name = expr;` / `name(a, b) = expr;` definitions into a map
+    static void parse_def_block(const std::string &block, std::map<std::string, FaustDef> &dst,
+                                std::string *out_title = nullptr, std::string *last_bare = nullptr) {
+        auto stmts = split_args_balanced(block, ';');
+        for (auto st : stmts) {
+            st = trim(st);
+            if (st.empty()) continue;
+            if (st.rfind("import", 0) == 0 && st.size() > 6 && (st[6] == '(' || std::isspace(static_cast<unsigned char>(st[6])))) {
+                continue;
+            }
+            if (st.rfind("declare", 0) == 0 && st.size() > 7 && std::isspace(static_cast<unsigned char>(st[7]))) {
+                if (out_title) {
+                    const size_t np = st.find("name");
+                    if (np != std::string::npos) {
+                        const size_t q1 = st.find('"', np + 4);
+                        const size_t q2 = (q1 != std::string::npos) ? st.find('"', q1 + 1) : std::string::npos;
+                        if (q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1) {
+                            *out_title = st.substr(q1 + 1, q2 - q1 - 1);
+                        }
+                    }
+                }
+                continue;
+            }
+            // Find top-level `=` (not `==`, `!=`, `<=`, `>=`)
+            int par = 0, brk = 0, brc = 0;
+            bool in_str = false;
+            size_t eq = std::string::npos;
+            for (size_t i = 0; i < st.size(); ++i) {
+                const char c = st[i];
+                if (c == '"' && (i == 0 || st[i - 1] != '\\')) in_str = !in_str;
+                if (in_str) continue;
+                if (c == '(') ++par;
+                else if (c == ')') par = std::max(0, par - 1);
+                else if (c == '[') ++brk;
+                else if (c == ']') brk = std::max(0, brk - 1);
+                else if (c == '{') ++brc;
+                else if (c == '}') brc = std::max(0, brc - 1);
+                else if (par == 0 && brk == 0 && brc == 0 && c == '=') {
+                    const char prev = (i > 0) ? st[i - 1] : '\0';
+                    const char next = (i + 1 < st.size()) ? st[i + 1] : '\0';
+                    if (prev != '!' && prev != '<' && prev != '>' && prev != '=' && next != '=') {
+                        eq = i;
+                        break;
+                    }
+                }
+            }
+            if (eq == std::string::npos) {
+                if (last_bare) *last_bare = st;
+                continue;
+            }
+            const std::string lhs = trim(st.substr(0, eq));
+            const std::string rhs = trim(st.substr(eq + 1));
+            if (lhs.empty() || rhs.empty()) continue;
+
+            FaustDef def{};
+            def.body = rhs;
+            std::string name = lhs;
+            const size_t lp = lhs.find('(');
+            if (lp != std::string::npos && lhs.back() == ')') {
+                name = trim(lhs.substr(0, lp));
+                def.params = split_args_balanced(lhs.substr(lp + 1, lhs.size() - lp - 2), ',');
+            }
+            if (!name.empty()) dst[name] = std::move(def);
+        }
+    }
+
+    // Substitute parameter tokens cleanly (word-boundary aware, skips strings and `ns.field`)
+    static std::string subst_params(const std::string &expr,
+                                    const std::map<std::string, std::string> &bindings) {
+        if (bindings.empty()) return expr;
+        std::string out;
+        out.reserve(expr.size() + 32);
+        bool in_str = false;
+        size_t i = 0;
+        while (i < expr.size()) {
+            const char ch = expr[i];
+            if (ch == '"' && (i == 0 || expr[i - 1] != '\\')) {
+                in_str = !in_str;
+                out.push_back(ch);
+                ++i;
+                continue;
+            }
+            if (!in_str && (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_')) {
+                const bool after_dot = (i > 0 && expr[i - 1] == '.');
+                size_t j = i + 1;
+                while (j < expr.size() && is_ident_char(expr[j])) ++j;
+                const std::string tok = expr.substr(i, j - i);
+                if (!after_dot && bindings.count(tok)) {
+                    const std::string &val = bindings.at(tok);
+                    if (is_trivial_atom(val)) out += val;
+                    else out += "(" + val + ")";
+                } else {
+                    out += tok;
+                }
+                i = j;
+            } else {
+                out.push_back(ch);
+                ++i;
+            }
+        }
+        return out;
+    }
+
+    // Split top-level expression on a multi-char or single-char operator
+    // Returns all segments split on `op` at depth 0 (outside parens/brackets/braces/strings).
+    // For `:` we must NOT match `<:` or `:>`.
+    static std::vector<std::string> split_top_op(const std::string &s, const std::string &op) {
+        std::vector<std::string> parts;
+        int par = 0, brk = 0, brc = 0;
+        bool in_str = false;
+        size_t start = 0;
+        for (size_t i = 0; i < s.size(); ++i) {
+            const char c = s[i];
+            if (c == '"' && (i == 0 || s[i - 1] != '\\')) in_str = !in_str;
+            if (in_str) continue;
+            if (c == '(') ++par;
+            else if (c == ')') par = std::max(0, par - 1);
+            else if (c == '[') ++brk;
+            else if (c == ']') brk = std::max(0, brk - 1);
+            else if (c == '{') ++brc;
+            else if (c == '}') brc = std::max(0, brc - 1);
+            else if (par == 0 && brk == 0 && brc == 0) {
+                if (i + op.size() <= s.size() && s.compare(i, op.size(), op) == 0) {
+                    if (op == ":") {
+                        if ((i > 0 && s[i - 1] == '<') || (i + 1 < s.size() && s[i + 1] == '>')) continue;
+                    }
+                    if (op == "<" || op == ">") {
+                        if (i + 1 < s.size() && (s[i + 1] == '=' || s[i + 1] == ':')) continue;
+                        if (i > 0 && s[i - 1] == ':') continue;
+                    }
+                    // For unary leading `+` / `-`, don't split at index 0 or right after an operator
+                    if (op == "+" || op == "-") {
+                        size_t k = i;
+                        while (k > start && std::isspace(static_cast<unsigned char>(s[k - 1]))) --k;
+                        if (k == start) continue;
+                        const char prev = s[k - 1];
+                        if (prev == '+' || prev == '-' || prev == '*' || prev == '/' ||
+                            prev == '%' || prev == '^' || prev == 'e' || prev == 'E') {
+                            // Guard scientific notation `1e-5` and unary `-` after binary op
+                            if ((prev == 'e' || prev == 'E') && k >= 2 && std::isdigit(static_cast<unsigned char>(s[k - 2]))) continue;
+                            if (prev != 'e' && prev != 'E') continue;
+                        }
+                    }
+                    parts.push_back(trim(s.substr(start, i - start)));
+                    i += op.size() - 1;
+                    start = i + 1;
+                }
+            }
+        }
+        if (parts.empty()) return {};
+        parts.push_back(trim(s.substr(start)));
+        return parts;
+    }
+
+    // Find top-level trailing `with { ... }` clause
+    static bool extract_with_clause(const std::string &s, std::string &out_main, std::string &out_block) {
+        int par = 0, brk = 0, brc = 0;
+        bool in_str = false;
+        for (size_t i = 0; i + 4 < s.size(); ++i) {
+            const char c = s[i];
+            if (c == '"' && (i == 0 || s[i - 1] != '\\')) in_str = !in_str;
+            if (in_str) continue;
+            if (c == '(') ++par;
+            else if (c == ')') par = std::max(0, par - 1);
+            else if (c == '[') ++brk;
+            else if (c == ']') brk = std::max(0, brk - 1);
+            else if (c == '{') ++brc;
+            else if (c == '}') brc = std::max(0, brc - 1);
+            else if (par == 0 && brk == 0 && brc == 0 && s.compare(i, 4, "with") == 0) {
+                const bool left_ok = (i == 0 || !is_ident_char(s[i - 1]));
+                const bool right_ok = (i + 4 >= s.size() || !is_ident_char(s[i + 4]));
+                if (left_ok && right_ok) {
+                    size_t j = i + 4;
+                    while (j < s.size() && std::isspace(static_cast<unsigned char>(s[j]))) ++j;
+                    if (j < s.size() && s[j] == '{') {
+                        int d = 0;
+                        bool is2 = false;
+                        for (size_t k = j; k < s.size(); ++k) {
+                            if (s[k] == '"' && (k == 0 || s[k - 1] != '\\')) is2 = !is2;
+                            if (!is2) {
+                                if (s[k] == '{') ++d;
+                                else if (s[k] == '}' && --d == 0) {
+                                    if (trim(s.substr(k + 1)).empty()) {
+                                        out_main = trim(s.substr(0, i));
+                                        out_block = s.substr(j + 1, k - j - 1);
+                                        return true;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // Split left-to-right on top-level `<:` and `:>` (lowest precedence in Faust!)
+    static bool split_top_split_merge(const std::string &s, std::vector<std::string> &segs,
+                                      std::vector<std::string> &ops) {
+        segs.clear();
+        ops.clear();
+        int par = 0, brk = 0, brc = 0;
+        bool in_str = false;
+        size_t start = 0;
+        for (size_t i = 0; i + 1 < s.size(); ++i) {
+            const char c = s[i];
+            if (c == '"' && (i == 0 || s[i - 1] != '\\')) in_str = !in_str;
+            if (in_str) continue;
+            if (c == '(') ++par;
+            else if (c == ')') par = std::max(0, par - 1);
+            else if (c == '[') ++brk;
+            else if (c == ']') brk = std::max(0, brk - 1);
+            else if (c == '{') ++brc;
+            else if (c == '}') brc = std::max(0, brc - 1);
+            else if (par == 0 && brk == 0 && brc == 0) {
+                if ((c == '<' && s[i + 1] == ':') || (c == ':' && s[i + 1] == '>')) {
+                    segs.push_back(trim(s.substr(start, i - start)));
+                    ops.push_back(s.substr(i, 2));
+                    ++i;
+                    start = i + 1;
+                }
+            }
+        }
+        if (ops.empty()) return false;
+        segs.push_back(trim(s.substr(start)));
+        return true;
+    }
+
+    // Estimate expected input wire arity of a Faust block expression (0, 1, or 2+)
+    // Official Faust composition precedence (lowest -> highest):
+    //   1. `<:` (split) and `:>` (merge)
+    //   2. `:`  (sequential)
+    //   3. `,`  (parallel)
+    //   4. `~`  (recursive)
+    int estimate_arity(std::string expr, const std::map<std::string, FaustDef> &env, int depth = 0) const {
+        if (depth > 16) return 1;
+        expr = strip_outer_parens(expr);
+        if (expr.empty()) return 0;
+
+        std::string wm, wb;
+        if (extract_with_clause(expr, wm, wb)) {
+            auto local = env;
+            parse_def_block(wb, local);
+            return estimate_arity(wm, local, depth + 1);
+        }
+
+        // 1. Split `<:` / Merge `:>` (lowest precedence) -> arity of leftmost block
+        {
+            std::vector<std::string> segs, ops;
+            if (split_top_split_merge(expr, segs, ops)) return estimate_arity(segs[0], env, depth + 1);
+        }
+        // 2. Sequential `:` -> arity of leftmost block
+        if (auto p = split_top_op(expr, ":"); !p.empty()) return estimate_arity(p[0], env, depth + 1);
+        // 3. Parallel `,` -> sum of arities
+        if (auto p = split_top_op(expr, ","); !p.empty()) {
+            int sum = 0;
+            for (const auto &seg : p) sum += estimate_arity(seg, env, depth + 1);
+            return sum;
+        }
+        // 4. Recursive `~` (tightest block op) -> arity(A) - outputs(B)
+        if (auto p = split_top_op(expr, "~"); !p.empty()) {
+            return std::max(0, estimate_arity(p[0], env, depth + 1) - 1);
+        }
+
+        // Bare wires & operators
+        if (expr == "_" || expr == "!" || expr == "mem") return 1;
+        if (expr == "+" || expr == "-" || expr == "*" || expr == "/" || expr == "%" || expr == "^") return 2;
+        if (is_number_str(expr)) return 0;
+        if (expr.size() >= 3 && (expr[0] == '*' || expr[0] == '+' || expr[0] == '-' || expr[0] == '/' ||
+                                 expr[0] == '^' || expr[0] == '@' || expr[0] == '%')) {
+            size_t p1 = 1;
+            while (p1 < expr.size() && std::isspace(static_cast<unsigned char>(expr[p1]))) ++p1;
+            if (p1 < expr.size() && expr[p1] == '(' && expr.back() == ')') {
+                return 1; // Partial application `*(k)`, `* (k)`, `+(k)`, `@(n)`!
+            }
+        }
+        if (expr.rfind("\\(", 0) == 0) return 1; // Lambda `\(x).(body)`
+
+        // Arithmetic infix `a + b` / `a * b`: max(arity(left), arity(right))? If contains `_`, 1, else 0
+        for (const char *op : {"+", "-", "*", "/", "%", "^"}) {
+            if (auto p = split_top_op(expr, op); !p.empty()) {
+                int sum = 0;
+                for (const auto &seg : p) sum += estimate_arity(seg, env, depth + 1);
+                return sum;
+            }
+        }
+
+        // Function call `fn(args...)` or bare identifier
+        std::string fn = expr;
+        bool has_args = false;
+        const size_t lp = expr.find('(');
+        if (lp != std::string::npos && expr.back() == ')') {
+            fn = trim(expr.substr(0, lp));
+            has_args = true;
+        }
+        const std::string fl = to_lower(fn);
+
+        // Generators / UI / constants -> 0 inputs
+        if (fl == "hslider" || fl == "vslider" || fl == "nentry" || fl == "checkbox" || fl == "button" ||
+            fl.rfind("os.", 0) == 0 || fl.rfind("no.", 0) == 0 || fl.rfind("en.", 0) == 0 ||
+            fl.rfind("pm.", 0) == 0 || fl == "ma.pi" || fl == "ma.sr" || fl == "ma.t" || fl == "ma.epsilon" ||
+            fl == "ba.tempo" || fl == "ba.beat" || fl == "ba.midikey2hz" || fl == "ba.db2linear" ||
+            fl == "ba.sec2samp" || fl == "ba.samp2sec" || fl == "ba.tau2pole") {
+            return 0;
+        }
+        // Stereo demo effects (`dm.*`, `re.zita_*`, `si.bus(2)`) -> 2 inputs when stereo
+        if (fl == "si.bus" && has_args) {
+            double n = 1.0;
+            if (is_number_str(expr.substr(lp + 1, expr.size() - lp - 2), &n)) return std::clamp(static_cast<int>(n), 1, 4);
+        }
+        if (fl == "dm.zita_light" || fl == "re.zita_rev1" || fl == "dm.freeverb_demo" || fl == "re.stereo_freeverb") return 2;
+        // Signal processors (filters, delays, shapers, smoothers, unary math as block) -> 1 input
+        if (fl.rfind("fi.", 0) == 0 || fl.rfind("ve.", 0) == 0 || fl.rfind("ef.", 0) == 0 ||
+            fl.rfind("aa.", 0) == 0 || fl.rfind("de.", 0) == 0 || fl.rfind("si.", 0) == 0 ||
+            fl.rfind("an.", 0) == 0 || fl.rfind("re.", 0) == 0 || fl.rfind("dm.", 0) == 0 ||
+            fl == "ba.sandh" || fl == "ba.latch" || fl == "ba.bypass1") {
+            return 1;
+        }
+        // Pure math function called WITH explicit arg `sin(x)` -> 0; bare block `ma.tanh` / `sin` -> 1
+        if (fl.rfind("ma.", 0) == 0 || fl == "sin" || fl == "cos" || fl == "tan" || fl == "tanh" ||
+            fl == "atan" || fl == "abs" || fl == "sqrt" || fl == "exp" || fl == "log") {
+            return has_args ? 0 : 1;
+        }
+        if (fl == "hgroup" || fl == "vgroup" || fl == "tgroup") {
+            if (has_args) {
+                auto a = split_args_balanced(expr.substr(lp + 1, expr.size() - lp - 2), ',');
+                if (a.size() >= 2) return estimate_arity(a[1], env, depth + 1);
+            }
+            return 0;
+        }
+        // User-defined symbol
+        auto it = env.find(fn);
+        if (it != env.end()) {
+            if (it->second.params.empty()) return estimate_arity(it->second.body, env, depth + 1);
+            // If called with all explicit params, check body arity
+            return estimate_arity(it->second.body, env, depth + 1);
+        }
+        return 0;
+    }
+
+    // Evaluate a scalar expression (expects 0 input wires, returns 1 string)
+    std::string eval_scalar(const std::string &expr, const std::map<std::string, FaustDef> &env) {
+        auto w = eval(expr, {}, env);
+        return w.empty() ? "0" : w[0];
+    }
+
+    static bool is_eval_num(const std::string &s, double *v = nullptr) {
+        return is_number_str(strip_outer_parens(s), v);
+    }
+
+    Wires eval(std::string expr, const Wires &in_wires, const std::map<std::string, FaustDef> &env) {
+        if (++eval_depth > 40) { --eval_depth; return in_wires.empty() ? Wires{"0"} : in_wires; }
+        struct DepthGuard { int &d; ~DepthGuard() { --d; } } guard{eval_depth};
+
+        expr = strip_outer_parens(expr);
+        if (expr.empty()) return in_wires.empty() ? Wires{"0"} : in_wires;
+        ++raw_ops;
+
+        // 0. Local `expr with { ... }`
+        {
+            std::string wm, wb;
+            if (extract_with_clause(expr, wm, wb)) {
+                auto local = env;
+                parse_def_block(wb, local);
+                return eval(wm, in_wires, local);
+            }
+        }
+
+        // 1. Split `<:` and Merge `:>` (lowest precedence, evaluated left-to-right per Faust spec!)
+        {
+            std::vector<std::string> segs, ops;
+            if (split_top_split_merge(expr, segs, ops)) {
+                Wires cur = eval(segs[0], in_wires, env);
+                for (size_t i = 0; i < ops.size(); ++i) {
+                    const std::string &rhs = segs[i + 1];
+                    for (auto &w : cur) w = maybe_materialize(w);
+                    const int target = std::max(1, estimate_arity(rhs, env));
+                    if (ops[i] == "<:") {
+                        Wires spread;
+                        if (cur.empty()) spread.assign(static_cast<size_t>(target), "0");
+                        else {
+                            for (int k = 0; k < target; ++k) spread.push_back(cur[static_cast<size_t>(k) % cur.size()]);
+                        }
+                        cur = eval(rhs, spread, env);
+                    } else { // ":>"
+                        Wires merged(static_cast<size_t>(target), "");
+                        for (size_t k = 0; k < cur.size(); ++k) {
+                            const size_t dst = k % static_cast<size_t>(target);
+                            if (merged[dst].empty()) merged[dst] = cur[k];
+                            else merged[dst] = "(" + merged[dst] + " + " + cur[k] + ")";
+                        }
+                        for (auto &m : merged) if (m.empty()) m = "0";
+                        cur = eval(rhs, merged, env);
+                    }
+                }
+                return cur;
+            }
+        }
+
+        // 2. Sequential composition `A : B : C` (tighter than `<:`/`:>`, looser than `,`!)
+        if (auto parts = split_top_op(expr, ":"); parts.size() >= 2) {
+            Wires cur = eval(parts[0], in_wires, env);
+            for (size_t i = 1; i < parts.size(); ++i) {
+                for (auto &w : cur) w = maybe_materialize(w);
+                cur = eval(parts[i], cur, env);
+            }
+            return cur;
+        }
+
+        // 3. Parallel composition `A , B` (tighter than `:`, looser than `~`!)
+        if (auto parts = split_top_op(expr, ","); parts.size() >= 2) {
+            Wires out;
+            size_t cursor = 0;
+            for (size_t i = 0; i < parts.size(); ++i) {
+                const int need = estimate_arity(parts[i], env);
+                Wires sub_in;
+                if (need > 0 && cursor < in_wires.size()) {
+                    for (int k = 0; k < need && cursor < in_wires.size(); ++k) {
+                        sub_in.push_back(in_wires[cursor++]);
+                    }
+                } else if (need > 0 && in_wires.empty()) {
+                    detected_fx = true;
+                    for (int k = 0; k < need; ++k) sub_in.push_back(need == 1 ? "x" : (k == 0 ? "l" : "r"));
+                }
+                auto r = eval(parts[i], sub_in, env);
+                for (auto &w : r) out.push_back(std::move(w));
+            }
+            return out;
+        }
+
+        // 4. Recursive composition `A ~ B` (tightest of the 5 Faust block-diagram operators!)
+        if (auto parts = split_top_op(expr, "~"); parts.size() >= 2) {
+            std::string lhs = parts[0];
+            for (size_t k = 1; k < parts.size(); ++k) {
+                const std::string &rhs = parts[k];
+                auto fb = eval(rhs, {"softclip(prev)"}, env);
+                Wires a_in;
+                for (const auto &f : fb) a_in.push_back(f);
+                for (const auto &w : in_wires) a_in.push_back(w);
+                auto res = eval(lhs, a_in, env);
+                for (auto &w : res) w = maybe_materialize(w, "fb");
+                if (k + 1 == parts.size()) return res;
+                lhs = res.empty() ? "0" : res[0];
+            }
+        }
+
+        // 6. Wire primitives & bare binary operators as blocks
+        if (expr == "_") {
+            if (!in_wires.empty()) return {in_wires[0]};
+            detected_fx = true;
+            return {"x"};
+        }
+        if (expr == "!") return {}; // Cut / drop signal
+        if (expr == "mem") {
+            const std::string xin = !in_wires.empty() ? in_wires[0] : (detected_fx = true, std::string("x"));
+            return {"z1(" + xin + ")"};
+        }
+        if (expr == "+" || expr == "-" || expr == "*" || expr == "/" || expr == "%" || expr == "^") {
+            const std::string a = in_wires.size() > 0 ? in_wires[0] : "0";
+            const std::string b = in_wires.size() > 1 ? in_wires[1] : (expr == "*" || expr == "/" ? "1" : "0");
+            if (expr == "^") return {"pow(" + a + ", " + b + ")"};
+            if (expr == "/") return {"(" + a + " / max(0.0001, abs(" + b + ")))"};
+            if (expr == "%") return {"mod(" + a + ", max(0.0001, abs(" + b + ")))"};
+            return {"(" + a + " " + expr + " " + b + ")"};
+        }
+
+        // 7. Partial application `*(k)`, `* (k)`, `+(k)`, `-(k)`, `/(k)`, `^(k)`, `@(n)`
+        if (expr.size() >= 3 && expr.back() == ')' &&
+            (expr[0] == '*' || expr[0] == '+' || expr[0] == '-' || expr[0] == '/' || expr[0] == '^' || expr[0] == '@')) {
+            size_t p1 = 1;
+            while (p1 < expr.size() && std::isspace(static_cast<unsigned char>(expr[p1]))) ++p1;
+            if (p1 < expr.size() && expr[p1] == '(') {
+                // Make sure `(` matches the final `)` (not `(a) + (b)`)
+                int d = 0; bool wraps = true;
+                for (size_t i = p1; i < expr.size(); ++i) {
+                    if (expr[i] == '(') ++d;
+                    else if (expr[i] == ')' && --d == 0 && i + 1 < expr.size()) { wraps = false; break; }
+                }
+                if (wraps) {
+                    const std::string arg = eval_scalar(expr.substr(p1 + 1, expr.size() - p1 - 2), env);
+                    if (expr[0] == '-' && in_wires.empty()) {
+                        return {"(-(" + arg + "))"};
+                    }
+                    const std::string xin = !in_wires.empty() ? in_wires[0] : (detected_fx = true, std::string("x"));
+                    if (expr[0] == '@') return {"delay(" + xin + ", clamp((" + arg + ")*1000/sr, 0.5, 320))"};
+                    if (expr[0] == '^') return {"pow(" + xin + ", " + arg + ")"};
+                    if (expr[0] == '/') return {"(" + xin + " / max(0.0001, abs(" + arg + ")))"};
+                    return {"(" + xin + " " + expr[0] + " " + arg + ")"};
+                }
+            }
+        }
+
+        // 8. Lambda abstraction `\(x).(body)` or `\(x, y).(body)`
+        if (expr.rfind("\\(", 0) == 0) {
+            const size_t rp = expr.find(").");
+            if (rp != std::string::npos) {
+                auto params = split_args_balanced(expr.substr(2, rp - 2), ',');
+                std::string body = strip_outer_parens(expr.substr(rp + 2));
+                std::map<std::string, std::string> bind;
+                for (size_t i = 0; i < params.size(); ++i) {
+                    bind[trim(params[i])] = (i < in_wires.size()) ? in_wires[i] : "x";
+                }
+                return eval(subst_params(body, bind), {}, env);
+            }
+        }
+
+        // 9. Numeric literal
+        {
+            double v = 0.0;
+            if (is_number_str(expr, &v)) return {fmt_num(v)};
+        }
+
+        // 10. Arithmetic / comparison infix expressions (lowest -> highest precedence)
+        // Comparisons: `==`, `!=`, `<=`, `>=`, `<`, `>`
+        for (const char *cop : {"==", "!=", "<=", ">=", "<", ">"}) {
+            if (auto parts = split_top_op(expr, cop); parts.size() == 2) {
+                const std::string a = eval_scalar(parts[0], env);
+                const std::string b = eval_scalar(parts[1], env);
+                return {"(" + a + " " + cop + " " + b + ")"};
+            }
+        }
+        // Additive `+` and `-` (preserve left-to-right order!)
+        {
+            int par = 0, brk = 0, brc = 0;
+            bool in_str = false;
+            size_t last_op = std::string::npos;
+            char op_ch = 0;
+            for (size_t i = 0; i < expr.size(); ++i) {
+                const char c = expr[i];
+                if (c == '"' && (i == 0 || expr[i - 1] != '\\')) in_str = !in_str;
+                if (in_str) continue;
+                if (c == '(') ++par;
+                else if (c == ')') par = std::max(0, par - 1);
+                else if (c == '[') ++brk;
+                else if (c == ']') brk = std::max(0, brk - 1);
+                else if (c == '{') ++brc;
+                else if (c == '}') brc = std::max(0, brc - 1);
+                else if (par == 0 && brk == 0 && brc == 0 && (c == '+' || c == '-')) {
+                    size_t k = i;
+                    while (k > 0 && std::isspace(static_cast<unsigned char>(expr[k - 1]))) --k;
+                    if (k == 0) continue; // unary prefix
+                    const char prev = expr[k - 1];
+                    if (prev == '+' || prev == '-' || prev == '*' || prev == '/' || prev == '%' || prev == '^') continue;
+                    if ((prev == 'e' || prev == 'E') && k >= 2 && std::isdigit(static_cast<unsigned char>(expr[k - 2]))) continue;
+                    last_op = i;
+                    op_ch = c;
+                }
+            }
+            if (last_op != std::string::npos) {
+                const std::string a = eval_scalar(expr.substr(0, last_op), env);
+                const std::string b = eval_scalar(expr.substr(last_op + 1), env);
+                return {"(" + a + " " + op_ch + " " + b + ")"};
+            }
+        }
+        // Multiplicative `*`, `/`, `%`
+        {
+            int par = 0, brk = 0, brc = 0;
+            bool in_str = false;
+            size_t last_op = std::string::npos;
+            char op_ch = 0;
+            for (size_t i = 0; i < expr.size(); ++i) {
+                const char c = expr[i];
+                if (c == '"' && (i == 0 || expr[i - 1] != '\\')) in_str = !in_str;
+                if (in_str) continue;
+                if (c == '(') ++par;
+                else if (c == ')') par = std::max(0, par - 1);
+                else if (c == '[') ++brk;
+                else if (c == ']') brk = std::max(0, brk - 1);
+                else if (c == '{') ++brc;
+                else if (c == '}') brc = std::max(0, brc - 1);
+                else if (par == 0 && brk == 0 && brc == 0 && (c == '*' || c == '/' || c == '%')) {
+                    if (i == 0) continue;
+                    last_op = i;
+                    op_ch = c;
+                }
+            }
+            if (last_op != std::string::npos) {
+                const std::string a = eval_scalar(expr.substr(0, last_op), env);
+                const std::string b = eval_scalar(expr.substr(last_op + 1), env);
+                if (op_ch == '/') return {"(" + a + " / max(0.0001, abs(" + b + ")))"};
+                if (op_ch == '%') return {"mod(" + a + ", max(0.0001, abs(" + b + ")))"};
+                return {"(" + a + " * " + b + ")"};
+            }
+        }
+        // Power `^`
+        if (auto parts = split_top_op(expr, "^"); parts.size() == 2) {
+            return {"pow(" + eval_scalar(parts[0], env) + ", " + eval_scalar(parts[1], env) + ")"};
+        }
+        // Unary `-expr` / `+expr`
+        if (expr[0] == '-') return {"(-(" + eval_scalar(expr.substr(1), env) + "))"};
+        if (expr[0] == '+') return eval(expr.substr(1), in_wires, env);
+
+        // 11. Function call `fn(a1, a2, ...)` or identifier `fn`
+        std::string fn = expr;
+        std::vector<std::string> raw_args;
+        bool has_call = false;
+        const size_t lp = expr.find('(');
+        if (lp != std::string::npos && expr.back() == ')') {
+            int d = 0; bool wraps = true;
+            for (size_t i = lp; i < expr.size(); ++i) {
+                if (expr[i] == '(') ++d;
+                else if (expr[i] == ')' && --d == 0 && i + 1 < expr.size()) { wraps = false; break; }
+            }
+            if (wraps) {
+                fn = trim(expr.substr(0, lp));
+                raw_args = split_args_balanced(expr.substr(lp + 1, expr.size() - lp - 2), ',');
+                has_call = true;
+            }
+        }
+
+        const std::string fl = to_lower(fn);
+        auto arg_eval = [&](size_t idx, const char *def_v) -> std::string {
+            return (idx < raw_args.size() && !raw_args[idx].empty()) ? eval_scalar(raw_args[idx], env) : std::string(def_v);
+        };
+        auto xin = [&]() -> std::string {
+            if (!in_wires.empty()) return in_wires[0];
+            detected_fx = true;
+            return "x";
+        };
+
+        // --- Faust UI Primitives -> Auto-Generated Automatable P1..P6 Sliders! ---
+        if (fl == "hslider" || fl == "vslider" || fl == "nentry") {
+            const std::string label = clean_ui_label(raw_args.size() > 0 ? raw_args[0] : "ctrl");
+            double def_v = NAN, lo = NAN, hi = NAN;
+            if (raw_args.size() > 1) is_eval_num(eval_scalar(raw_args[1], env), &def_v);
+            if (raw_args.size() > 2) is_eval_num(eval_scalar(raw_args[2], env), &lo);
+            if (raw_args.size() > 3) is_eval_num(eval_scalar(raw_args[3], env), &hi);
+            const std::string ll = to_lower(label);
+            // Standard Faust poly MIDI convention: `freq` slider in Synth mode binds to poly MIDI `freq`!
+            if (!hint_fx && !detected_fx && (ll == "freq" || ll == "frequency" || ll == "pitch" || ll == "midi_freq") &&
+                (!std::isfinite(hi) || hi <= 5000.0)) {
+                return {"freq"};
+            }
+            if (!hint_fx && !detected_fx && ll == "gate") return {"gate"};
+            const std::string cache_key = ll + "|" + fmt_num(lo) + "|" + fmt_num(hi);
+            if (ui_cache.count(cache_key)) return {ui_cache[cache_key]};
+            const std::string bound = reg.bind(label, def_v, lo, hi);
+            // Store bare sanitized name for subsequent references (reg.bind handles dedup too)
+            ui_cache[cache_key] = sanitize_ident(label, "p");
+            return {bound};
+        }
+        if (fl == "checkbox") {
+            const std::string label = clean_ui_label(raw_args.size() > 0 ? raw_args[0] : "sw");
+            return {reg.bind(label, 0.0, 0.0, 1.0)};
+        }
+        if (fl == "button") {
+            const std::string label = clean_ui_label(raw_args.size() > 0 ? raw_args[0] : "gate");
+            const std::string ll = to_lower(label);
+            if (ll.find("gate") != std::string::npos || ll.find("trig") != std::string::npos ||
+                ll.find("play") != std::string::npos || ll.find("note") != std::string::npos) {
+                return {"gate"};
+            }
+            return {reg.bind(label, 0.0, 0.0, 1.0)};
+        }
+        if (fl == "hgroup" || fl == "vgroup" || fl == "tgroup") {
+            if (raw_args.size() >= 2) return eval(raw_args[1], in_wires, env);
+            return in_wires.empty() ? Wires{"0"} : in_wires;
+        }
+        if (fl == "hbargraph" || fl == "vbargraph") {
+            return {xin()};
+        }
+
+        // --- stdfaust.lib Oscillators (`os.*`) & Noise (`no.*`) ---
+        if (fl == "os.osc" || fl == "os.oscsin" || fl == "os.oscp" || fl == "os.oscs" || fl == "os.hs_oscsin") {
+            has_osc = true;
+            const std::string f = has_call ? arg_eval(0, "freq") : (!in_wires.empty() ? in_wires[0] : "freq");
+            return {"sin(tau*ph(" + f + "))"};
+        }
+        if (fl == "os.sawtooth" || fl == "os.lf_saw" || fl == "os.saw2" || fl == "os.saw1" || fl == "os.sawn") {
+            has_osc = true;
+            const std::string f = (fl == "os.sawn" && raw_args.size() >= 2)
+                ? arg_eval(1, "freq")
+                : (has_call ? arg_eval(0, "freq") : (!in_wires.empty() ? in_wires[0] : "freq"));
+            return {"saw(ph(" + f + "))"};
+        }
+        if (fl == "os.square" || fl == "os.lf_squarewave" || fl == "os.lf_squarewavepos") {
+            has_osc = true;
+            const std::string f = has_call ? arg_eval(0, "freq") : (!in_wires.empty() ? in_wires[0] : "freq");
+            return {"pulse(ph(" + f + "), 0.5)"};
+        }
+        if (fl == "os.pulsetrain" || fl == "os.lf_pulsetrain" || fl == "os.pulsetrainn") {
+            has_osc = true;
+            const bool has_ord = (fl == "os.pulsetrainn" && raw_args.size() >= 3);
+            const std::string f = arg_eval(has_ord ? 1 : 0, "freq");
+            const std::string pw = arg_eval(has_ord ? 2 : 1, "0.5");
+            return {"pulse(ph(" + f + "), clamp(" + pw + ", 0.05, 0.95))"};
+        }
+        if (fl == "os.triangle" || fl == "os.lf_triangle" || fl == "os.lf_trianglepos" || fl == "os.trianglen") {
+            has_osc = true;
+            const std::string f = (fl == "os.trianglen" && raw_args.size() >= 2)
+                ? arg_eval(1, "freq")
+                : (has_call ? arg_eval(0, "freq") : (!in_wires.empty() ? in_wires[0] : "freq"));
+            return {"tri(ph(" + f + "))"};
+        }
+        if (fl == "os.phasor" || fl == "os.lf_sawpos" || fl == "os.lf_sawpos_phase") {
+            has_osc = true;
+            const std::string f = (fl == "os.phasor" && raw_args.size() >= 2)
+                ? arg_eval(1, "freq")
+                : arg_eval(0, "freq");
+            return {"ph(" + f + ")"};
+        }
+        if (fl == "os.imptrain") {
+            has_osc = true;
+            return {"(ph(" + arg_eval(0, "freq") + ") < 0.02)"};
+        }
+        if (fl == "no.noise" || fl == "no.pink_noise" || fl == "no.gnoise" || fl == "no.multinoise") {
+            has_osc = true;
+            return {"noise()"};
+        }
+        // Physical modeling shortcuts (`pm.*`)
+        if (fl.rfind("pm.", 0) == 0) {
+            has_osc = true;
+            has_env = true;
+            const std::string f = has_call ? arg_eval(0, "freq") : "freq";
+            return {"comb(noise()*(t < 0.008), clamp(1000/max(30, " + f + "), 1, 50), 0.96, 4800)"};
+        }
+
+        // --- stdfaust.lib Envelopes (`en.*`) ---
+        if (fl.rfind("en.", 0) == 0) {
+            has_env = true;
+            return {"env"};
+        }
+
+        // --- stdfaust.lib Filters (`fi.*` & `ve.*`) ---
+        if (fl == "fi.lowpass" || fl == "fi.lowpass3e" || fl == "fi.lowpass6e") {
+            const std::string fc = (raw_args.size() >= 2) ? arg_eval(1, "1400") : arg_eval(0, "1400");
+            return {"lp(" + xin() + ", " + fc + ", 0.707)"};
+        }
+        if (fl == "fi.highpass" || fl == "fi.highpass3e" || fl == "fi.highpass6e") {
+            const std::string fc = (raw_args.size() >= 2) ? arg_eval(1, "180") : arg_eval(0, "180");
+            return {"hp(" + xin() + ", " + fc + ", 0.707)"};
+        }
+        if (fl == "fi.bandpass" || fl == "fi.bandpass6e" || fl == "fi.bandpass12e") {
+            const size_t off = (raw_args.size() >= 3) ? 1 : 0;
+            const std::string f1 = arg_eval(off, "300");
+            const std::string f2 = arg_eval(off + 1, "2400");
+            return {"bp(" + xin() + ", sqrt(max(40, (" + f1 + ")*(" + f2 + "))), 1.8)"};
+        }
+        if (fl == "fi.resonlp" || fl == "fi.svf.lp") {
+            const std::string fc = arg_eval(0, "1400");
+            const std::string q  = arg_eval(1, "1.5");
+            const std::string g  = (fl == "fi.resonlp" && raw_args.size() >= 3) ? arg_eval(2, "1") : "1";
+            return {(g == "1") ? ("lp(" + xin() + ", " + fc + ", " + q + ")")
+                               : ("(lp(" + xin() + ", " + fc + ", " + q + ") * " + g + ")")};
+        }
+        if (fl == "fi.resonhp" || fl == "fi.svf.hp") {
+            const std::string fc = arg_eval(0, "240");
+            const std::string q  = arg_eval(1, "1.5");
+            const std::string g  = (fl == "fi.resonhp" && raw_args.size() >= 3) ? arg_eval(2, "1") : "1";
+            return {(g == "1") ? ("hp(" + xin() + ", " + fc + ", " + q + ")")
+                               : ("(hp(" + xin() + ", " + fc + ", " + q + ") * " + g + ")")};
+        }
+        if (fl == "fi.resonbp" || fl == "fi.svf.bp") {
+            const std::string fc = arg_eval(0, "1200");
+            const std::string q  = arg_eval(1, "2.5");
+            const std::string g  = (fl == "fi.resonbp" && raw_args.size() >= 3) ? arg_eval(2, "1") : "1";
+            return {(g == "1") ? ("bp(" + xin() + ", " + fc + ", " + q + ")")
+                               : ("(bp(" + xin() + ", " + fc + ", " + q + ") * " + g + ")")};
+        }
+        if (fl == "fi.svf.notch" || fl == "fi.notchw") {
+            const std::string fc = (fl == "fi.notchw" && raw_args.size() >= 2) ? arg_eval(1, "1000") : arg_eval(0, "1000");
+            const std::string q  = (fl == "fi.svf.notch") ? arg_eval(1, "2.0") : "2.0";
+            return {"notch(" + xin() + ", " + fc + ", " + q + ")"};
+        }
+        if (fl == "fi.svf.ap") {
+            return {"ap(" + xin() + ", " + arg_eval(0, "1000") + ")"};
+        }
+        if (fl == "fi.svf.bell" || fl == "fi.peak_eq") {
+            if (fl == "fi.peak_eq") {
+                return {"peak(" + xin() + ", " + arg_eval(1, "1000") + ", 1.5, " + arg_eval(0, "3") + ")"};
+            }
+            return {"peak(" + xin() + ", " + arg_eval(0, "1000") + ", " + arg_eval(1, "1.5") + ", " + arg_eval(2, "3") + ")"};
+        }
+        if (fl == "fi.low_shelf" || fl == "fi.svf.ls") {
+            if (fl == "fi.low_shelf") return {"shelf_lo(" + xin() + ", " + arg_eval(1, "200") + ", " + arg_eval(0, "3") + ")"};
+            return {"shelf_lo(" + xin() + ", " + arg_eval(0, "200") + ", " + arg_eval(2, "3") + ")"};
+        }
+        if (fl == "fi.high_shelf" || fl == "fi.svf.hs") {
+            if (fl == "fi.high_shelf") return {"shelf_hi(" + xin() + ", " + arg_eval(1, "4000") + ", " + arg_eval(0, "3") + ")"};
+            return {"shelf_hi(" + xin() + ", " + arg_eval(0, "4000") + ", " + arg_eval(2, "3") + ")"};
+        }
+        if (fl == "fi.dcblocker" || fl == "fi.dcblockerat") {
+            return {"dc(" + xin() + ")"};
+        }
+        if (fl == "fi.allpass_comb" || fl == "fi.allpass_fcomb") {
+            const std::string del = arg_eval(1, "1200");
+            const std::string g   = arg_eval(2, "0.6");
+            return {"apf(" + xin() + ", clamp((" + del + ")*1000/sr, 0.5, 250), " + g + ")"};
+        }
+        if (fl == "fi.fb_comb" || fl == "fi.fb_fcomb") {
+            const std::string del = arg_eval(1, "1200");
+            const std::string fb  = arg_eval(3, "0.65");
+            return {"comb(" + xin() + ", clamp((" + del + ")*1000/sr, 0.5, 320), clamp(abs(" + fb + "), 0, 0.94), 5200)"};
+        }
+        if (fl == "fi.pole") {
+            const std::string p = arg_eval(0, "0.85");
+            return {"lp(" + xin() + ", clamp((1 - abs(" + p + "))*sr/tau, 40, 14000), 0.707)"};
+        }
+        if (fl == "ve.moog_vcf" || fl == "ve.moog_vcf_2b" || fl == "ve.moog_vcf_2bn") {
+            const std::string res = arg_eval(0, "0.5");
+            const std::string fc  = arg_eval(1, "1400");
+            return {"ladder(" + xin() + ", " + fc + ", clamp((" + res + ")*3.6, 0, 3.8))"};
+        }
+        if (fl == "ve.moogladder" || fl == "ve.mooghalfladder" || fl == "ve.diodeladder" ||
+            fl == "ve.korg35lpf" || fl == "ve.oberheimlpf") {
+            const std::string nf = arg_eval(0, "0.4");
+            const std::string q  = arg_eval(1, "1.2");
+            return {"ladder(" + xin() + ", 60 + clamp(" + nf + ", 0, 1)*11500, clamp(" + q + ", 0.1, 3.8))"};
+        }
+        if (fl == "ve.oberheimhpf" || fl == "ve.korg35hpf") {
+            const std::string nf = arg_eval(0, "0.2");
+            const std::string q  = arg_eval(1, "1.2");
+            return {"hp(" + xin() + ", 40 + clamp(" + nf + ", 0, 1)*8000, clamp(" + q + ", 0.2, 6.0))"};
+        }
+
+        // --- stdfaust.lib Shapers, Delays, Reverbs & Demos (`ef.*`, `aa.*`, `de.*`, `re.*`, `dm.*`) ---
+        if (fl == "ef.cubicnl" || fl == "ef.cubicnl_nodc") {
+            const std::string drv = arg_eval(0, "0.5");
+            const std::string off = arg_eval(1, "0");
+            return {(off == "0") ? ("adaa_tanh((" + xin() + ") * (1 + (" + drv + ")*5))")
+                                 : ("dc(adaa_tanh((" + xin() + ") * (1 + (" + drv + ")*5) + (" + off + ")))")};
+        }
+        if (fl == "ef.softclipquadratic" || fl == "aa.tanh1" || fl == "aa.hyperbolic" || fl == "aa.softclipquadratic") {
+            return {"adaa_tanh(" + xin() + ")"};
+        }
+        if (fl == "aa.hardclip" || fl == "aa.clip") {
+            if (raw_args.size() >= 2) return {"clip(" + xin() + ", " + arg_eval(0, "-1") + ", " + arg_eval(1, "1") + ")"};
+            return {"adaa_clip(" + xin() + ")"};
+        }
+        if (fl == "ef.echo") {
+            const std::string d  = arg_eval(1, "0.25");
+            const std::string fb = arg_eval(2, "0.55");
+            return {"comb(" + xin() + ", clamp((" + d + ")*1000, 1, 320), clamp(" + fb + ", 0, 0.92), 5200)"};
+        }
+        if (fl == "de.delay" || fl == "de.fdelay" || fl == "de.fdelay1" || fl == "de.fdelay2" ||
+            fl == "de.fdelay3" || fl == "de.fdelay4" || fl == "de.fdelayltv" || fl == "de.sdelay") {
+            const size_t d_idx = (fl == "de.sdelay" || fl == "de.fdelayltv") ? 2 : 1;
+            const std::string d = (raw_args.size() > d_idx) ? arg_eval(d_idx, "2400") : arg_eval(0, "2400");
+            return {"delay(" + xin() + ", clamp((" + d + ")*1000/sr, 0.5, 320))"};
+        }
+        if (fl == "re.mono_freeverb" || fl == "dm.freeverb_demo" || fl == "re.stereo_freeverb" ||
+            fl == "dm.zita_light" || fl == "re.zita_rev1") {
+            const std::string l_in = in_wires.size() > 0 ? in_wires[0] : (detected_fx = true, std::string("x"));
+            const std::string r_in = in_wires.size() > 1 ? in_wires[1] : l_in;
+            const std::string fb = (fl == "re.mono_freeverb" && raw_args.size() >= 1) ? arg_eval(0, "0.78") : "0.78";
+            if (in_wires.size() >= 2 || fl == "dm.zita_light" || fl == "re.zita_rev1" || fl == "re.stereo_freeverb") {
+                return {
+                    "apf(comb(" + l_in + ", 47.3, clamp(" + fb + ", 0.1, 0.92), 4200), 19.1, 0.62)",
+                    "apf(comb(" + r_in + ", 53.7, clamp(" + fb + ", 0.1, 0.92), 3900), 23.3, 0.62)"
+                };
+            }
+            return {"apf(comb(" + l_in + ", 47.3, clamp(" + fb + ", 0.1, 0.92), 4200), 19.1, 0.62)"};
+        }
+        if (fl == "dm.cubicnl_demo") return {"adaa_tanh((" + xin() + ") * " + reg.bind("drive", 2.8, 0.5, 8.0) + ")"};
+        if (fl == "dm.moog_vcf_demo") {
+            return {"ladder(" + xin() + ", " + reg.bind("cutoff", 1400, 80, 10000) + ", " + reg.bind("res", 1.8, 0.2, 3.6) + ")"};
+        }
+        if (fl == "dm.flanger_demo" || fl == "dm.phaser2_demo") {
+            return {"(" + xin() + " + delay(" + xin() + ", 4 + 3*sin(tau*ph(" + reg.bind("rate", 0.6, 0.05, 8.0) + ")))) * 0.65"};
+        }
+
+        // --- stdfaust.lib Signals, Basics, Math & Analysis (`si.*`, `ba.*`, `ma.*`, `an.*`) ---
+        if (fl == "si.smoo" || fl == "si.smooth" || fl == "si.lag_ud") {
+            const std::string s = xin();
+            // FORMEL already smooths P1..P6 control dials sample-accurately; avoid wasting state slots on atoms!
+            if (is_trivial_atom(s)) return {s};
+            return {"slew(" + s + ", 18)"};
+        }
+        if (fl == "si.bus") return in_wires.empty() ? Wires{"x"} : in_wires;
+        if (fl == "si.block") return {};
+        if (fl == "ba.midikey2hz") return {"mtof(" + (has_call ? arg_eval(0, "note") : xin()) + ")"};
+        if (fl == "ba.db2linear")  return {"db(" + (has_call ? arg_eval(0, "0") : xin()) + ")"};
+        if (fl == "ba.linear2db")  return {"(20*log10(max(1e-6, abs(" + (has_call ? arg_eval(0, "1") : xin()) + "))))"};
+        if (fl == "ba.sec2samp")   return {"((" + (has_call ? arg_eval(0, "0.05") : xin()) + ")*sr)"};
+        if (fl == "ba.samp2sec")   return {"((" + (has_call ? arg_eval(0, "1") : xin()) + ")/sr)"};
+        if (fl == "ba.tau2pole")   return {"exp(-1/(max(0.0001, " + arg_eval(0, "0.02") + ")*sr))"};
+        if (fl == "ba.tempo")      return {"(60*sr/max(20, " + arg_eval(0, "bpm") + "))"};
+        if (fl == "ba.beat")       return {"(sin(tau*ph((" + arg_eval(0, "bpm") + ")/60)) > 0.95)"};
+        if (fl == "ba.if")         return {"select(" + arg_eval(0, "1") + ", " + arg_eval(1, "0") + ", " + arg_eval(2, "0") + ")"};
+        if (fl == "ba.select2")    return {"select(" + arg_eval(0, "0") + ", " + arg_eval(2, "0") + ", " + arg_eval(1, "0") + ")"};
+        if (fl == "ba.sandh" || fl == "ba.latch") {
+            const std::string trig = arg_eval(0, "sin(tau*ph(6))");
+            return {"sah(" + xin() + ", " + trig + ")"};
+        }
+        if (fl == "ba.bypass1" && raw_args.size() >= 2) {
+            const std::string s = xin();
+            const std::string byp = eval_scalar(raw_args[0], env);
+            auto wet = eval(raw_args[1], {s}, env);
+            return {"mix(" + (wet.empty() ? s : wet[0]) + ", " + s + ", clamp(" + byp + ", 0, 1))"};
+        }
+        if (fl == "an.amp_follower" || fl == "an.amp_follower_ud") {
+            const std::string rel = arg_eval(fl == "an.amp_follower_ud" ? 1 : 0, "0.06");
+            return {"envf(" + xin() + ", 5, clamp((" + rel + ")*1000, 5, 500))"};
+        }
+
+        // Math constants & functions (`ma.*` + bare builtins)
+        if (fl == "ma.pi") return {"pi"};
+        if (fl == "ma.sr") return {"sr"};
+        if (fl == "ma.t")  return {"dt"};
+        if (fl == "ma.epsilon") return {"0.00001"};
+        if (fl == "ma.tanh" || fl == "tanh") return {"adaa_tanh(" + (has_call ? arg_eval(0, "0") : xin()) + ")"};
+        if (fl == "ma.fabs" || fl == "abs")  return {"abs(" + (has_call ? arg_eval(0, "0") : xin()) + ")"};
+        if (fl == "ma.signum")               return {"sign(" + (has_call ? arg_eval(0, "0") : xin()) + ")"};
+        if (fl == "ma.fmod" || fl == "fmod") return {"mod(" + arg_eval(0, "0") + ", max(0.0001, abs(" + arg_eval(1, "1") + ")))"};
+        if (fl == "ma.frac")                 return {"frac(" + (has_call ? arg_eval(0, "0") : xin()) + ")"};
+        if (fl == "min" || fl == "max" || fl == "pow" || fl == "atan2") {
+            if (has_call) return {fl + "(" + arg_eval(0, "0") + ", " + arg_eval(1, "0") + ")"};
+            const std::string a = in_wires.size() > 0 ? in_wires[0] : "0";
+            const std::string b = in_wires.size() > 1 ? in_wires[1] : "0";
+            return {fl + "(" + a + ", " + b + ")"};
+        }
+        {
+            std::string mfn = fl;
+            if (mfn.rfind("ma.", 0) == 0) mfn = mfn.substr(3);
+            static const std::set<std::string> kUnaryMath = {
+                "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh",
+                "exp", "log", "log2", "log10", "sqrt", "floor", "ceil", "round"
+            };
+            if (kUnaryMath.count(mfn)) {
+                return {mfn + "(" + (has_call ? arg_eval(0, "0") : xin()) + ")"};
+            }
+        }
+
+        // --- User-Defined Faust Symbol / Function ---
+        auto dit = env.find(fn);
+        if (dit != env.end()) {
+            const FaustDef &d = dit->second;
+            if (!d.params.empty()) {
+                std::map<std::string, std::string> bind;
+                for (size_t i = 0; i < d.params.size(); ++i) {
+                    const std::string pn = trim(d.params[i]);
+                    if (i < raw_args.size()) bind[pn] = eval_scalar(raw_args[i], env);
+                    else if (i < in_wires.size()) bind[pn] = in_wires[i];
+                    else bind[pn] = "x";
+                }
+                const Wires pass_in = (raw_args.size() >= d.params.size()) ? in_wires : Wires{};
+                return eval(subst_params(d.body, bind), pass_in, env);
+            }
+            return eval(d.body, in_wires, env);
+        }
+
+        // Already-materialized SSA stage variable or builtin FORMEL passthrough
+        if (stage_vars.count(fn)) return {fn};
+        if (fl == "freq" || fl == "gate" || fl == "vel" || fl == "note" || fl == "env" ||
+            fl == "x" || fl == "l" || fl == "r" || fl == "t" || fl == "pi" || fl == "tau" || fl == "sr") {
+            if (fl == "x" || fl == "l" || fl == "r") detected_fx = true;
+            return {fl};
+        }
+
+        // Fallback: unknown identifier -> bind as macro slider or passthrough wire
+        if (!has_call && is_pure_ident(fn) && fn.find('.') == std::string::npos) {
+            return {reg.bind(fn)};
+        }
+        return in_wires.empty() ? Wires{"0"} : in_wires;
+    }
+};
+
+inline PatchImportResult import_faust_dsp(const std::string &src, bool hint_fx) {
+    PatchImportResult out{};
+    out.format = PatchFormat::Faust;
+    out.format_label = "FAUST";
+    out.title = "FAUST DSP";
+
+    FaustLowerer fl;
+    fl.hint_fx = hint_fx;
+    const std::string clean = FaustLowerer::strip_comments(src);
+    std::string bare_fallback;
+    FaustLowerer::parse_def_block(clean, fl.defs, &out.title, &bare_fallback);
+
+    std::string entry_expr;
+    FaustLowerer::Wires init_wires;
+    auto pit = fl.defs.find("process");
+    if (pit != fl.defs.end()) {
+        if (!pit->second.params.empty()) {
+            // `process(x) = ...` or `process(l, r) = ...` -> FX input!
+            fl.detected_fx = true;
+            std::map<std::string, std::string> bind;
+            if (pit->second.params.size() == 1) {
+                bind[trim(pit->second.params[0])] = "x";
+            } else {
+                bind[trim(pit->second.params[0])] = "l";
+                bind[trim(pit->second.params[1])] = "r";
+            }
+            entry_expr = FaustLowerer::subst_params(pit->second.body, bind);
+        } else {
+            entry_expr = pit->second.body;
+            const int in_arity = fl.estimate_arity(entry_expr, fl.defs);
+            if (in_arity == 1) {
+                fl.detected_fx = true;
+                init_wires = {"x"};
+            } else if (in_arity >= 2) {
+                fl.detected_fx = true;
+                init_wires = {"l", "r"};
+            }
+        }
+    } else if (!bare_fallback.empty()) {
+        entry_expr = bare_fallback;
+        const int in_arity = fl.estimate_arity(entry_expr, fl.defs);
+        if (in_arity == 1) { fl.detected_fx = true; init_wires = {"x"}; }
+        else if (in_arity >= 2) { fl.detected_fx = true; init_wires = {"l", "r"}; }
+    } else if (!fl.defs.empty()) {
+        entry_expr = fl.defs.rbegin()->second.body;
+    }
+
+    if (entry_expr.empty()) {
+        out.error_msg = "NO FAUST PROCESS FOUND";
+        return out;
+    }
+
+    auto res = fl.eval(entry_expr, init_wires, fl.defs);
+    if (res.empty()) {
+        out.error_msg = "FAUST PROCESS PRODUCED 0 OUTPUTS";
+        return out;
+    }
+
+    std::string final_expr;
+    if (res.size() >= 2 && res[0] != res[1]) {
+        const std::string l_v = fl.maybe_materialize(res[0], "l");
+        const std::string r_v = fl.maybe_materialize(res[1], "r");
+        final_expr = "select(ch, " + l_v + ", " + r_v + ")";
+    } else {
+        final_expr = res[0];
+    }
+
+    out.is_fx = fl.detected_fx || (hint_fx && !fl.has_osc);
+    if (!out.is_fx && !fl.has_env && final_expr.find("env") == std::string::npos) {
+        final_expr = "(" + final_expr + ") * env";
+    }
+
+    IrStage bus{};
+    bus.id = "out";
+    bus.role = "bus";
+    bus.expr = final_expr;
+    fl.stages.push_back(std::move(bus));
+
+    std::ostringstream code;
+    for (size_t i = 0; i < fl.stages.size(); ++i) {
+        if (i > 0) code << "; ";
+        code << fl.stages[i].id << " = " << fl.stages[i].expr;
+    }
+
+    out.ok = true;
+    out.formel_code = code.str();
+    out.raw_box_count = std::max(fl.raw_ops, static_cast<int>(fl.stages.size()));
+    out.stage_count = static_cast<int>(fl.stages.size());
+    out.param_count = static_cast<int>(fl.reg.params.size());
+    out.matrix_json = build_matrix_json(out.title, "FAUST", out.is_fx, fl.stages, fl.reg.params);
+    out.notes = "Imported from Faust .dsp (" + out.title + ")";
+    char sum[128]{};
+    std::snprintf(sum, sizeof(sum), "IMPORTED FAUST (%d STAGES, %d DIALS)",
+                  out.stage_count, out.param_count);
+    out.summary = sum;
+    return out;
+}
+
 } // namespace importer_detail
 
 // ============================================================================
@@ -1884,6 +3119,7 @@ public:
         if (ext == ".gendsp" || ext == ".maxpat") return PatchFormat::MaxGen;
         if (ext == ".scd" || ext == ".sc") return PatchFormat::SuperCollider;
         if (ext == ".csd" || ext == ".orc") return PatchFormat::Csound;
+        if (ext == ".dsp") return PatchFormat::Faust;
 
         if (src.find("#N canvas") != std::string::npos ||
             (src.find("#X obj") != std::string::npos && src.find("#X connect") != std::string::npos)) {
@@ -1910,6 +3146,27 @@ public:
             src.find("oscili") != std::string::npos) {
             return PatchFormat::Csound;
         }
+        if (src.find("stdfaust.lib") != std::string::npos ||
+            src.find("hslider(") != std::string::npos ||
+            src.find("vslider(") != std::string::npos ||
+            src.find("nentry(") != std::string::npos ||
+            src.find("hgroup(") != std::string::npos ||
+            src.find("vgroup(") != std::string::npos ||
+            src.find("process =") != std::string::npos ||
+            src.find("process=") != std::string::npos ||
+            src.find("process(") != std::string::npos ||
+            src.find("os.sawtooth") != std::string::npos ||
+            src.find("os.osc(") != std::string::npos ||
+            src.find("fi.resonlp") != std::string::npos ||
+            src.find("fi.lowpass") != std::string::npos ||
+            src.find("ve.moog") != std::string::npos ||
+            src.find("ef.cubicnl") != std::string::npos ||
+            src.find("de.fdelay") != std::string::npos ||
+            src.find("de.delay") != std::string::npos ||
+            src.find("si.smoo") != std::string::npos ||
+            (src.find("import(\"") != std::string::npos && src.find(".lib\")") != std::string::npos)) {
+            return PatchFormat::Faust;
+        }
         return PatchFormat::NativeFormel;
     }
 
@@ -1921,6 +3178,7 @@ public:
             case PatchFormat::MaxGen:        return importer_detail::import_max_gen(src, hint_fx);
             case PatchFormat::SuperCollider: return importer_detail::import_supercollider(src, hint_fx);
             case PatchFormat::Csound:        return importer_detail::import_csound(src, hint_fx);
+            case PatchFormat::Faust:         return importer_detail::import_faust_dsp(src, hint_fx);
             case PatchFormat::NativeFormel:
             default: {
                 PatchImportResult r{};

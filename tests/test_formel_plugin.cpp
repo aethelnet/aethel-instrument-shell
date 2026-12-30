@@ -539,7 +539,7 @@ int main() {
         }
         assert(std::abs(last_dc) < 0.01f);
 
-        // 10b. Transpile, compile, & synthesize real audio from ALL 6 showcase patches (Pd / SC / Max gen~ / Csound)!
+        // 10b. Transpile, compile, & synthesize real audio from ALL 8 showcase patches (Pd / SC / Max gen~ / Csound / Faust)!
         struct Case { const char *file; PatchFormat exp_fmt; bool exp_fx; };
         const Case cases[] = {
             {"docs/formulas/imports/pd_westcoast_fold_synth.pd",      PatchFormat::PureData,      false},
@@ -548,6 +548,8 @@ int main() {
             {"docs/formulas/imports/sc_dub_chord_resonator_fx.scd",   PatchFormat::SuperCollider, true},
             {"docs/formulas/imports/max_gen_fm_fold_synth.gendsp",    PatchFormat::MaxGen,        false},
             {"docs/formulas/imports/csound_moog_brass_synth.csd",     PatchFormat::Csound,        false},
+            {"docs/formulas/imports/faust_berlin_acid_synth.dsp",     PatchFormat::Faust,         false},
+            {"docs/formulas/imports/faust_tape_dub_fx.dsp",           PatchFormat::Faust,         true},
         };
         for (const auto &cs : cases) {
             std::ifstream f(cs.file);
@@ -592,7 +594,66 @@ int main() {
                         imp.format_label.c_str(), imp.title.c_str(), imp.stage_count, cf.num_vars, pk,
                         imp.formel_code.c_str());
         }
-        std::printf("[PASS] Universal 4-Format Patch Importer (Pure Data, SuperCollider, Max gen~, Csound) + Matrix JSON verified!\n");
+        std::printf("[PASS] Universal 5-Format Patch Importer (Pure Data, SuperCollider, Max gen~, Csound, Faust .dsp) + Matrix JSON verified!\n");
+
+        // 10c. Extra Faust .dsp idioms: `with { ... }`, stereo `_, _`, lambdas, user functions, 1-liner paste!
+        {
+            const std::string faust_with = R"(
+                import("stdfaust.lib");
+                process = os.sawtooth(freq) : fi.resonlp(cut, q, 1) : sat with {
+                    cut = hslider("cutoff[unit:Hz]", 1600, 100, 9000, 1);
+                    q   = vslider("q", 2.2, 0.5, 6.0, 0.1);
+                    sat(s) = ma.tanh(s * nentry("drive", 2.5, 0.5, 6.0, 0.1));
+                };
+            )";
+            const auto imp = AethelPatchImporter::detect_and_transpile(faust_with, false);
+            assert(imp.ok && imp.format == PatchFormat::Faust && !imp.is_fx);
+            const auto cf = FormulaCompiler::compile(imp.formel_code);
+            if (!cf.valid || cf.num_vars != 3) {
+                std::fprintf(stderr, "FAUST WITH FAIL: valid=%d vars=%d err=%s | %s\n",
+                             cf.valid, cf.num_vars, cf.error_msg, imp.formel_code.c_str());
+            }
+            assert(cf.valid && cf.num_vars == 3);
+            std::printf("  [FAUST WITH OK] %d dials | %s\n", cf.num_vars, imp.formel_code.c_str());
+
+            const std::string faust_stereo_fx = R"(
+                import("stdfaust.lib");
+                cut = hslider("cutoff", 1800, 120, 10000, 1);
+                q   = hslider("q", 1.8, 0.5, 5.0, 0.1);
+                process = _, _ : fi.resonlp(cut, q, 1), fi.resonlp(cut * 1.15, q, 1);
+            )";
+            const auto imp_st = AethelPatchImporter::detect_and_transpile(faust_stereo_fx, true);
+            assert(imp_st.ok && imp_st.format == PatchFormat::Faust && imp_st.is_fx);
+            assert(imp_st.formel_code.find("select(ch,") != std::string::npos);
+            const auto cf_st = FormulaCompiler::compile(imp_st.formel_code);
+            if (!cf_st.valid) std::fprintf(stderr, "FAUST STEREO FAIL: %s | %s\n", cf_st.error_msg, imp_st.formel_code.c_str());
+            assert(cf_st.valid && cf_st.num_vars == 2);
+            std::printf("  [FAUST STEREO OK] %d dials | %s\n", cf_st.num_vars, imp_st.formel_code.c_str());
+
+            const std::string faust_lambda = R"(
+                process = os.osc(freq) : \(s).(ma.tanh(s * hslider("drive", 3.0, 1.0, 8.0, 0.1)));
+            )";
+            const auto imp_lm = AethelPatchImporter::detect_and_transpile(faust_lambda, false);
+            assert(imp_lm.ok && imp_lm.format == PatchFormat::Faust);
+            const auto cf_lm = FormulaCompiler::compile(imp_lm.formel_code);
+            assert(cf_lm.valid && cf_lm.num_vars == 1);
+            std::printf("  [FAUST LAMBDA OK] %d dials | %s\n", cf_lm.num_vars, imp_lm.formel_code.c_str());
+
+            // Classic Faust Web IDE starter with negative dB hslider + ba.db2linear + si.smoo + spaced partial op!
+            const std::string faust_ide = R"(
+                import("stdfaust.lib");
+                freq = hslider("freq", 440, 50, 2000, 0.01);
+                gain = hslider("gain", -6, -40, 0, 0.1) : ba.db2linear : si.smoo;
+                gate = button("gate");
+                process = os.osc(freq) * gain * gate : * (0.8);
+            )";
+            const auto imp_ide = AethelPatchImporter::detect_and_transpile(faust_ide, false);
+            assert(imp_ide.ok && imp_ide.format == PatchFormat::Faust && !imp_ide.is_fx);
+            const auto cf_ide = FormulaCompiler::compile(imp_ide.formel_code);
+            if (!cf_ide.valid) std::fprintf(stderr, "FAUST IDE FAIL: %s | %s\n", cf_ide.error_msg, imp_ide.formel_code.c_str());
+            assert(cf_ide.valid && cf_ide.num_vars == 1);
+            std::printf("  [FAUST IDE OK]    %d dials | %s\n", cf_ide.num_vars, imp_ide.formel_code.c_str());
+        }
     }
 
     // 11. Smart File-Path / file:// URI / GNOME-Copy Paste + Auto-Save into User formulas/imports/
@@ -635,6 +696,12 @@ int main() {
         assert(res_pack.handled && res_pack.ok && res_pack.is_native_aethel && res_pack.saved_to_user_dir);
         assert(fs::exists(aethel_ui::PresetStore::base_config_dir() / "formulas" / "berlin_starter_pack.aethel"));
         assert(FormulaCompiler::compile(res_pack.formula).valid);
+
+        // 11e. Pasting a Faust .dsp file path copies it into user formulas/imports/ & compiles cleanly!
+        const auto res_faust = import_from_text_or_file("docs/formulas/imports/faust_berlin_acid_synth.dsp", false);
+        assert(res_faust.handled && res_faust.ok && res_faust.is_file && res_faust.saved_to_user_dir);
+        assert(fs::exists(aethel_ui::PresetStore::base_config_dir() / "formulas" / "imports" / "faust_berlin_acid_synth.dsp"));
+        assert(FormulaCompiler::compile(res_faust.formula).valid);
 
         fs::remove_all(tmp_root);
         std::printf("[PASS] File-Path / file:// URI Paste + Auto-Save into user formulas/ & formulas/imports/ verified!\n");
