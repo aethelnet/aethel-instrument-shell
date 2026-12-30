@@ -5,7 +5,7 @@
 ![X01 Aethel FORMEL — Modular Signal-Flow Rack with 3-State Spatial Parallel Routing](docs/screenshots/aethel_formel_flow_v3.png)
 
 > **Download Free (`plugin-v1.3.4`, Zero DRM, Zero Login):**
-> [Aethel FORMEL & Free Suite (`VST3 / CLAP / LV2` for Windows x64 & Linux x64, `AUv2/VST3/CLAP/LV2` macOS Universal)](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [Web Hub & Browser Sandboxes](https://audio.aethelburg.network/) · [Suite Release Notes](https://feed.aethelburg.network/l/ec0252618ced)
+> [Aethel FORMEL & Free Suite (`VST3 / CLAP / LV2`)](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [60s Showcase Video](https://youtu.be/BTtBfFY83G8) · [Web Hub & Browser Sandboxes](https://audio.aethelburg.network/) · [FORMEL Release Sheet](https://feed.aethelburg.network/l/122c54cd6427)
 
 ---
 
@@ -36,8 +36,8 @@ Copy the `Formelsammlung/` folder from the ZIP into your OS formulas directory a
 
 | Catalog | Plugin | Function | Links |
 | :--- | :--- | :--- | :--- |
-| **`X01`** | **Aethel FORMEL** *(Free!)* | 8-voice polyphonic real-time math DSP synth, modular `FLOW` rack with spatial parallel routing, 4-format patch importer (Pd / Max `gen~` / SC / Csound), ADAA & 8× oversampling | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [DSL Docs](docs/formulas/FORMEL_DSL.md) · [AGENTS.md](docs/formulas/AGENTS.md) |
-| **`X01-FX`** | **Aethel FORMEL FX** *(Free!)* | Stereo real-time math DSP audio effect with identical `FLOW` rack, stage splicer, 4-format importer, BPM/beat sync, ADAA & 8× oversampling | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [Formulas](docs/formulas/) |
+| **`X01`** | **Aethel FORMEL** *(Free!)* | 8-voice polyphonic real-time math DSP synth, modular `FLOW` rack with spatial parallel routing, 4-format patch importer (Pd / Max `gen~` / SC / Csound), ADAA & 8× oversampling | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [54s Demo](https://youtu.be/Ut_byCpF5t8) · [DSL Docs](docs/formulas/FORMEL_DSL.md) |
+| **`X01-FX`** | **Aethel FORMEL FX** *(Free!)* | Stereo real-time math DSP audio effect with identical `FLOW` rack, stage splicer, 4-format importer, BPM/beat sync, ADAA & 8× oversampling | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [51s Demo](https://youtu.be/7dtqrJelPDg) · [Formulas](docs/formulas/) |
 | **`P05`** | **Aethel PREP** | 0-latency 6-stage surgical track-prep & mix repair console (Sub HPF + Side Bass Mono-Maker, Dynamic Mud & Harshness, Tilt/Air, ODE Leveler, C² Safe Clip) | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [Gumroad `$0+`](https://aethelnet.gumroad.com/l/aethel-prep) · [20s Demo](https://youtu.be/KixLQSKrtsI) |
 | **`P07`** | **Aethel TRANSIENT** | 0-latency dual-slope transient shaper with 24 dB/oct LR4 phase-coherent Sub-Anchor | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [20s Demo](https://youtu.be/1PqTb9wbN-k) |
 | **`S02`** | **Aethel GLASS FM** | 8-voice Through-Zero Linear FM & Phase-Distortion synth (`< 0.7 cents` pitch lock) + harmonic ratio detents & wavefolder | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [20s Demo](https://youtu.be/NP7UjQuqwBw) |
