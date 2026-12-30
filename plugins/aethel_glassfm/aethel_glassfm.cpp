@@ -825,6 +825,7 @@ void gf_on_main_thread(const clap_plugin_t *) {}
 
 const clap_plugin_t *create_glassfm_plugin(const clap_host_t *host) {
     auto *plug = new AethelGlassFmPlug();
+    plug->shell_params.hq_2x.store(true, std::memory_order_relaxed); // Default 2x Polyphase HQ (0 latency, silky anti-aliased TZ-FM & fold)
     plug->host = host;
     plug->plugin.desc = &s_aethel_glassfm_desc;
     plug->plugin.plugin_data = plug;

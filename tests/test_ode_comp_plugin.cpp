@@ -113,6 +113,42 @@ int main() {
     }
     assert(peak_gr > 3.0f);
 
+    // 6. Hot-Driven Master Bus Audit (+9 dB hot stereo sub + mids -> mono-locked sub & <= -0.4 dBFS ceiling!)
+    {
+        dsp.reset();
+        float hot_pk = 0.0f;
+        double sub_mid_sq = 0.0, sub_side_sq = 0.0;
+        for (int i = 0; i < 16000; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kSr);
+            const float sub_l = 1.6f * std::sin(6.2831853f * 65.0f * t);
+            const float sub_r = 1.6f * std::sin(6.2831853f * 65.0f * t + 1.2f); // wide phase-shifted sub!
+            const float hi_l  = 0.9f * std::sin(6.2831853f * 1800.0f * t);
+            const float hi_r  = 0.9f * std::cos(6.2831853f * 1800.0f * t);
+            float ol = 0.0f, or_ = 0.0f;
+            dsp.process_sample(sub_l + hi_l, sub_r + hi_r, -18.0f, 4.0f, 0.42f, 0.35f, 0.0f, 1.0f, 0, ol, or_);
+            hot_pk = std::max(hot_pk, std::max(std::abs(ol), std::abs(or_)));
+        }
+        // Pure wide 65 Hz sub test into MASTER GLUE
+        dsp.reset();
+        for (int i = 0; i < 12000; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(kSr);
+            const float sub_l = 0.7f * std::sin(6.2831853f * 65.0f * t);
+            const float sub_r = -sub_l * 0.5f + sub_l * 0.5f; // L only -> 100% side energy before mono-focus
+            float ol = 0.0f, or_ = 0.0f;
+            dsp.process_sample(sub_l, sub_r, -18.0f, 4.0f, 0.42f, 0.35f, 0.0f, 1.0f, 0, ol, or_);
+            if (i >= 4000) {
+                const float m = 0.5f * (ol + or_);
+                const float s = 0.5f * (ol - or_);
+                sub_mid_sq += m * m;
+                sub_side_sq += s * s;
+            }
+        }
+        const double sm = std::sqrt(sub_side_sq / (sub_mid_sq + 1e-12));
+        std::printf("  [Master Bus Audit] +9dB hot_pk=%.3f (<=0.95) | 65Hz Side/Mid=%.3f (mono-locked)\n", hot_pk, sm);
+        assert(hot_pk <= 0.95f);
+        assert(sm < 0.20);
+    }
+
     std::printf("[PASS] Aethel ODE COMP verified (LA=%u smp, Subtr Delta<1e-5, LR4 flat<0.08dB, CrossFlux %.1f->%.1fdB, PeakGR=%.1fdB).\n",
                 la, lo_mid_gr_uncoupled, lo_mid_gr_coupled, peak_gr);
     return 0;

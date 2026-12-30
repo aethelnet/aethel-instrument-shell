@@ -100,6 +100,30 @@ int main() {
     assert(diff_run(32, 0.2f, 0.2f, 0.0f, 0.2f, 0.0f, 0,   32, 0.2f, 0.2f, 0.0f, 0.2f, 0.9f, 0) > 0.01f); // Safe Clip
     assert(diff_run(32, 0.7f, 0.7f, 0.0f, 0.5f, 0.2f, 0,   32, 0.7f, 0.7f, 0.0f, 0.5f, 0.2f, 1) > 0.005f);// Profile
 
+    // 5. Hot-Input Scale-Invariance & Safety Ceiling Audit (-18 dBFS vs +9 dBFS hot drive!)
+    {
+        AethelPrepDsp nom, hot;
+        nom.set_sample_rate(48000.0); nom.reset();
+        hot.set_sample_rate(48000.0); hot.reset();
+        float hot_pk = 0.0f;
+        for (int i = 0; i < 8192; ++i) {
+            const float t = static_cast<float>(i) / 48000.0f;
+            const float sig = 0.40f * std::sin(6.2831853f * 90.0f * t)
+                            + 0.30f * std::sin(6.2831853f * 300.0f * t)
+                            + 0.25f * std::sin(6.2831853f * 1600.0f * t)
+                            + 0.18f * std::sin(6.2831853f * 4500.0f * t);
+            float nl, nr, hl, hr;
+            nom.process_sample(sig * 0.125f, sig * 0.125f, 32.0f, 0.55f, 0.55f, 0.1f, 0.35f, 0.40f, 3, nl, nr);
+            hot.process_sample(sig * 2.50f,  sig * 2.50f,  32.0f, 0.55f, 0.55f, 0.1f, 0.35f, 0.40f, 3, hl, hr);
+            hot_pk = std::max(hot_pk, std::max(std::abs(hl), std::abs(hr)));
+        }
+        std::printf("  [Hot-Input Audit] nom mud=%.2fdB/harsh=%.2fdB vs +26dB hot mud=%.2fdB/harsh=%.2fdB | hot_pk=%.3f\n",
+                    nom.last_mud_db(), nom.last_harsh_db(), hot.last_mud_db(), hot.last_harsh_db(), hot_pk);
+        assert(std::abs(nom.last_mud_db() - hot.last_mud_db()) < 0.75f);
+        assert(std::abs(nom.last_harsh_db() - hot.last_harsh_db()) < 0.75f);
+        assert(hot_pk <= 0.97f);
+    }
+
     std::printf("[PASS] Aethel PREP DSP (4 profiles x 6 surgical repair stages, Sub Mono-Maker, Dynamic Mud/Harsh, ODE + Safe Clip) verified.\n");
     return 0;
 }

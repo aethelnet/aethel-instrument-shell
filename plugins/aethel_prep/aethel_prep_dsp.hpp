@@ -151,7 +151,7 @@ public:
         m_hrs_det = {}; m_hrs_l = {}; m_hrs_r = {};
         m_tilt_lo_l = {}; m_tilt_lo_r = {};
         m_tilt_hi_l = {}; m_tilt_hi_r = {};
-        m_mud_env = 0.0f; m_hrs_env = 0.0f;
+        m_mud_env = 0.0f; m_hrs_env = 0.0f; m_bb_env = 0.0f;
         m_ode_env = 0.0f; m_ode_gr_lin = 1.0f;
         m_last_mud_db = 0.0f; m_last_hrs_db = 0.0f;
         m_last_ode_gr_db = 0.0f; m_last_clip_gr_db = 0.0f;
@@ -188,9 +188,17 @@ public:
         }
 
         // --------------------------------------------------------------------
-        // Stage 2: Dynamic + Static Mud / Boxiness Repair
+        // Stage 2: Scale-Invariant Dynamic + Static Mud / Boxiness Repair
+        //   Tracks broadband reference (m_bb_env) so driving hot input gain into
+        //   PREP NEVER over-scoops mids — only true spectral buildup gets tamed!
         // --------------------------------------------------------------------
         const float mono = 0.5f * (yl + yr);
+        const float bb_abs = std::abs(mono);
+        const float bb_c = (bb_abs > m_bb_env)
+            ? std::min(1.0f, 55.0f * m_inv_sr)  // ~18 ms broadband attack
+            : std::min(1.0f, 7.0f * m_inv_sr);  // ~140 ms broadband release
+        m_bb_env = flush_denorm(m_bb_env + bb_c * (bb_abs - m_bb_env));
+
         const float mud_bp = m_mud_det.process_bp(mono, m_c_mud_det);
         const float mud_abs = std::abs(mud_bp);
         const float mud_c = (mud_abs > m_mud_env)
@@ -267,24 +275,32 @@ public:
         }
 
         // --------------------------------------------------------------------
-        // Stage 6: Loudness-Matched C2-Smooth Safety Soft-Clipper / Density
+        // Stage 6: Loudness-Matched C2-Smooth Analog Soft-Clipper + Safety Ceiling
+        //   Hot-input proof: driving +6..+12 dB hotter saturates smoothly into
+        //   -0.3 dBFS (0.966) without digital clipping or level collapse!
         // --------------------------------------------------------------------
         if (clip_amt > 0.005f) {
             const float pre_pk = std::max(std::abs(yl), std::abs(yr));
-            // Drive into smooth cubic-tanh soft-ceiling (shaves invisible spikes cleanly)
-            const float drv = 1.0f + clip_amt * 2.4f;
+            const float drv = 1.0f + clip_amt * 1.90f;
             const float ceil_lin = 0.966f; // -0.3 dBFS safety ceiling
-            const float comp = 1.0f / std::pow(drv, 0.72f); // loudness-neutral RMS match
+            const float comp = 1.0f / std::pow(drv, 0.56f); // loudness-matched analog density
             auto soft_clip = [&](float x) noexcept -> float {
                 const float d = x * drv;
-                // Linear core up to 0.55, C2 smooth saturation up to ceiling
+                // Transparent linear core up to 0.58, C2 smooth saturation approaching ceiling
                 const float a = std::abs(d);
                 float y = d;
-                if (a > 0.55f) {
-                    const float ex = a - 0.55f;
-                    y = std::copysign(0.55f + 0.416f * std::tanh(ex / 0.416f), d);
+                if (a > 0.58f) {
+                    const float ex = a - 0.58f;
+                    y = std::copysign(0.58f + 0.52f * std::tanh(ex / 0.52f), d);
                 }
-                return std::clamp(y * comp, -ceil_lin, ceil_lin);
+                y *= comp;
+                // Final transparent -0.3 dBFS ISP-safe headroom guard
+                const float ay = std::abs(y);
+                if (ay > 0.86f) {
+                    const float over = ay - 0.86f;
+                    y = std::copysign(0.86f + 0.106f * std::tanh(over / 0.106f), y);
+                }
+                return std::clamp(y, -ceil_lin, ceil_lin);
             };
             yl = soft_clip(yl);
             yr = soft_clip(yr);
@@ -294,6 +310,14 @@ public:
                 : 0.0f;
             m_last_clip_gr_db = std::max(c_gr, m_last_clip_gr_db * 0.996f);
         } else {
+            // Even with CLIP at 0%, gently guard extreme hot-input spikes above -0.3 dBFS
+            auto guard = [](float x) noexcept -> float {
+                const float a = std::abs(x);
+                if (a <= 0.90f) return x;
+                return std::copysign(0.90f + 0.066f * std::tanh((a - 0.90f) / 0.066f), x);
+            };
+            yl = guard(yl);
+            yr = guard(yr);
             m_last_clip_gr_db *= 0.99f;
         }
 
@@ -416,14 +440,21 @@ private:
         m_c_mud_det  = make_svf_basic(pt.mud_hz, pt.mud_q);
         m_c_hrs_det  = make_svf_basic(pt.harsh_hz, pt.harsh_q);
 
-        // Mud Repair: smooth static cut + dynamic dip proportional to low-mid buildup
-        const float mud_dyn = std::clamp((m_mud_env - 0.04f) * 14.0f, 0.0f, 1.0f) * mud_amt * 3.8f;
+        // Scale-invariant spectral-balance detectors: ratio of target band to broadband RMS!
+        // Driving +6..+12 dB hotter input gain yields IDENTICAL dynamic EQ carve!
+        const float bb_ref   = std::max(0.015f, m_bb_env);
+        const float sig_gate = std::clamp((m_bb_env - 0.002f) / 0.012f, 0.0f, 1.0f);
+        const float mud_rat  = m_mud_env / bb_ref;
+        const float hrs_rat  = m_hrs_env / bb_ref;
+
+        // Mud Repair: smooth static cut + scale-invariant dynamic dip when 220-320 Hz dominates
+        const float mud_dyn = std::clamp((mud_rat - 0.24f) * 2.4f, 0.0f, 1.0f) * sig_gate * mud_amt * 4.2f;
         const float mud_db  = -(mud_amt * 5.2f + mud_dyn);
         m_last_mud_db = (mud_amt > 0.005f) ? mud_db : 0.0f;
         m_c_mud_eq = make_svf_bell(pt.mud_hz, pt.mud_q, m_last_mud_db);
 
-        // Harshness Tamer: gentle static polish + snappy dynamic cut when harshness spikes
-        const float hrs_dyn = std::clamp((m_hrs_env - 0.025f) * 20.0f, 0.0f, 1.0f) * harsh_amt * 6.5f;
+        // Harshness Tamer: gentle static polish + scale-invariant snappy cut when 2.8-4.6 kHz spikes
+        const float hrs_dyn = std::clamp((hrs_rat - 0.16f) * 2.8f, 0.0f, 1.0f) * sig_gate * harsh_amt * 6.8f;
         const float hrs_db  = -(harsh_amt * 2.2f + hrs_dyn);
         m_last_hrs_db = (harsh_amt > 0.005f) ? hrs_db : 0.0f;
         m_c_hrs_eq = make_svf_bell(pt.harsh_hz, pt.harsh_q, m_last_hrs_db);
@@ -447,7 +478,7 @@ private:
     SvfState m_hrs_det{}, m_hrs_l{}, m_hrs_r{};
     SvfState m_tilt_lo_l{}, m_tilt_lo_r{}, m_tilt_hi_l{}, m_tilt_hi_r{};
 
-    float m_mud_env{0.0f}, m_hrs_env{0.0f};
+    float m_mud_env{0.0f}, m_hrs_env{0.0f}, m_bb_env{0.0f};
     float m_ode_env{0.0f}, m_ode_gr_lin{1.0f};
     float m_last_mud_db{0.0f}, m_last_hrs_db{0.0f};
     float m_last_ode_gr_db{0.0f}, m_last_clip_gr_db{0.0f};

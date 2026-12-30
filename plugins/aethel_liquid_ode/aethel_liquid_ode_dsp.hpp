@@ -323,6 +323,15 @@ public:
             s_out_l = 0.0f;
             s_out_r = 0.0f;
         } else {
+            // Transparent C1 Console Headroom Ceiling (bit-exact below 0.88, smooth saturation up to 0.985 = -0.13 dBFS)
+            // Lets you drive hot input gain or +Trim into Liquid ODE without harsh digital clipping!
+            auto soft_ceil = [](float x) noexcept -> float {
+                const float a = std::abs(x);
+                if (a <= 0.88f) return x;
+                return std::copysign(0.88f + 0.105f * std::tanh((a - 0.88f) / 0.105f), x);
+            };
+            s_out_l = soft_ceil(s_out_l);
+            s_out_r = soft_ceil(s_out_r);
             if (std::abs(s_out_l) < 1e-18f) s_out_l = 0.0f;
             if (std::abs(s_out_r) < 1e-18f) s_out_r = 0.0f;
         }

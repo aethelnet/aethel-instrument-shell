@@ -244,6 +244,7 @@ public:
         m_lookahead = std::clamp(static_cast<uint32_t>(std::lround(m_sr * 0.0006666667f)), 8u, 192u);
         m_rms_coeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.012f * m_sr));
         m_slow_rel_coeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.320f * m_sr));
+        m_mk_coeff = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.420f * m_sr));
         m_last_profile = -1;
         configure_profile(0);
     }
@@ -259,6 +260,7 @@ public:
             m_gr_fast[h] = 0.0f;
             m_gr_slow[h] = 0.0f;
             m_gr_db[h] = 0.0f;
+            m_avg_gr_db[h] = 0.0f;
             m_band_in_db[h] = -60.0f;
             m_flux[h] = 0.0f;
             m_ring_l[h].fill(0.0f);
@@ -409,35 +411,48 @@ public:
         const float dry_l = m_dry_ring_l[rd];
         const float dry_r = m_dry_ring_r[rd];
 
-        // 6. Apply Per-Band Dynamic Gain + Auto-Loudness Makeup + Tilt Contour
-        const float active_comp = std::clamp((ratio - 1.0f) / 3.0f, 0.0f, 1.0f);
+        // 6. Apply Per-Band Dynamic Gain + True Measured Auto-Makeup + Sub-Band Mono Anchor
+        const float active_comp = std::clamp((ratio - 1.0f) / 2.5f, 0.0f, 1.0f);
+        const bool mono_sub_band = (pi == 0 || pi == 1); // MASTER GLUE (<115 Hz) & CLUB PUNCH (<130 Hz)
         float wet_l = 0.0f, wet_r = 0.0f;
         for (uint32_t h = 0; h < kNumBands; ++h) {
-            // Musical auto-makeup (~48% of static threshold depth, scaled gently by ratio so loudness stays solid!)
-            const float thresh_depth = std::max(0.0f, (-10.0f - (thresh_db + prof.thresh_off_db[h])) * 0.20f);
-            const float auto_mk_db = std::clamp(thresh_depth * active_comp * 0.55f, 0.0f, 5.5f);
+            // Track true long-term average gain reduction (~420 ms) -> real loudness-matched makeup
+            // even when driving +6..+12 dB hot input into the master bus!
+            m_avg_gr_db[h] += m_mk_coeff * (m_gr_db[h] - m_avg_gr_db[h]);
+            const float auto_mk_db = std::clamp(m_avg_gr_db[h] * 0.52f * active_comp, 0.0f, 7.5f);
             const float tilt_gain_db = tilt_c * kTiltWeights[h] * 0.65f; // +/- 2.3 dB musical tilt
             const float total_db = -m_gr_db[h] + auto_mk_db + tilt_gain_db;
             const float g = std::pow(10.0f, total_db * 0.05f);
-            wet_l += m_ring_l[h][rd] * g;
-            wet_r += m_ring_r[h][rd] * g;
+            float bl_out = m_ring_l[h][rd] * g;
+            float br_out = m_ring_r[h][rd] * g;
+            // Automatic Phase-Exact Sub-Band Mono Anchor in MASTER GLUE / CLUB PUNCH!
+            // Scales smoothly with active_comp so Ratio=1.0 stays bit-exact identity (<1e-5)!
+            if (h == 0 && mono_sub_band && active_comp > 1e-4f) {
+                const float sub_mid  = 0.5f * (bl_out + br_out);
+                const float sub_side = 0.5f * (bl_out - br_out) * (1.0f - 0.95f * active_comp);
+                bl_out = sub_mid + sub_side;
+                br_out = sub_mid - sub_side;
+            }
+            wet_l += bl_out;
+            wet_r += br_out;
         }
         m_ring_wr = (m_ring_wr + 1u) & kRingMask;
 
-        // Subtle mastering safety soft-knee ceiling above 0.96 so auto-makeup never clips harshly
-        auto soft_ceil = [](float x) noexcept -> float {
-            const float a = std::abs(x);
-            if (a <= 0.92f) return x;
-            const float s = (x >= 0.0f) ? 1.0f : -1.0f;
-            return s * (0.92f + 0.08f * std::tanh((a - 0.92f) / 0.08f));
-        };
-        wet_l = soft_ceil(wet_l);
-        wet_r = soft_ceil(wet_r);
-
         // 7. Phase-Exact Parallel Blend (both dry and wet delayed by exact m_lookahead!)
         const float m = std::clamp(mix, 0.0f, 1.0f);
-        out_l = dry_l + m * (wet_l - dry_l);
-        out_r = dry_r + m * (wet_r - dry_r);
+        float fin_l = dry_l + m * (wet_l - dry_l);
+        float fin_r = dry_r + m * (wet_r - dry_r);
+
+        // Transparent Mastering Safety Soft-Knee Ceiling (-0.5 dBFS = 0.944f):
+        // Bit-exact identity below 0.86 (-1.3 dBFS); smoothly catches hot-driven bus peaks!
+        auto soft_ceil = [](float x) noexcept -> float {
+            const float a = std::abs(x);
+            if (a <= 0.86f) return x;
+            const float s = (x >= 0.0f) ? 1.0f : -1.0f;
+            return s * (0.86f + 0.084f * std::tanh((a - 0.86f) / 0.084f));
+        };
+        out_l = soft_ceil(fin_l);
+        out_r = soft_ceil(fin_r);
     }
 
     void publish_telemetry(OdeCompTelemetry &tel, float in_pk, float out_pk) const noexcept {
@@ -468,6 +483,7 @@ private:
 
     float m_rms_coeff{0.0017f};
     float m_slow_rel_coeff{0.000065f};
+    float m_mk_coeff{0.000050f};
     float m_atk_c[kNumBands]{};
     float m_rel_c[kNumBands]{};
 
@@ -479,6 +495,7 @@ private:
     float m_gr_fast[kNumBands]{};
     float m_gr_slow[kNumBands]{};
     float m_gr_db[kNumBands]{};
+    float m_avg_gr_db[kNumBands]{};
     float m_band_in_db[kNumBands]{};
     float m_flux[kNumBands]{};
     float m_total_gr_db{0.0f};

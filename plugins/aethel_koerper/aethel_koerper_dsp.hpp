@@ -57,7 +57,7 @@ static constexpr ParamRange kParamRanges[kParamCount] = {
     {0.0, 1.0, 0.44}, // P9  CHAOS RATE
     {0.0, 1.0, 0.58}, // P10 CORPUS MIX
     {0.0, 1.0, 0.34}, // P11 ODE DRIVE / RES
-    {0.0, 1.0, 0.42}, // P12 WAREHOUSE STAGE
+    {0.0, 1.0, 0.22}, // P12 WAREHOUSE STAGE (tight studio focus by default; crank up for cavernous space)
     {0.0, 3.0, 0.0}   // TOPOLOGY (01 CORPUS EXCITE)
 };
 
@@ -416,9 +416,9 @@ public:
         // 3. CORE A: 5-Osc PolyBLEP Analog Swarm + Hard-Sync Screamer + Sub!
         //    (Zero FM overlap with S02 GLASS FM — pure Berlin analog weight!)
         // ------------------------------------------------------------------
-        // Asymmetric JP-8000/Virus detune spread + stereo panning
+        // Asymmetric JP-8000/Virus detune spread + mix-focused stereo panning (keeps phantom center tight!)
         static constexpr float kDetuneMul[5] = {0.0f, -0.44f, +0.46f, -1.00f, +1.03f};
-        static constexpr float kSwarmPan[5]  = {0.0f, -0.52f, +0.52f, -0.92f, +0.92f};
+        static constexpr float kSwarmPan[5]  = {0.0f, -0.34f, +0.34f, -0.68f, +0.68f};
 
         const float eff_swarm = std::clamp(p_swarm + p_chaos * 0.28f * cx, 0.0f, 1.0f);
         // Up to +/- 46 cents for huge Reese / Warehouse Supersaw!
@@ -492,18 +492,22 @@ public:
             ca_r = (1.0f - 0.48f * fw) * ca_r + 0.48f * fw * std::sin(ca_r * fg);
         }
 
-        // Thunderous Analog Sub-Octave + Fundamental Chest Anchor (never lets KÖRPER sound thin!)
+        // Focused Analog Sub-Octave + Fundamental Chest Anchor (scales cleanly by topology & morph so chords don't muddy!)
         const float dt_sub = static_cast<float>(std::min(0.45, (f0 * 0.5) * m_inv_sr));
         m_sub_phi += dt_sub;
         if (m_sub_phi >= 1.0f) m_sub_phi -= 1.0f;
         const float fund_sin = std::sin(kTwoPi * m_sw_phi[0]);
         const float sub_wave = 0.72f * std::sin(kTwoPi * m_sub_phi)
                              + 0.28f * ((m_sub_phi < 0.5f) ? (4.0f * m_sub_phi - 1.0f) : (3.0f - 4.0f * m_sub_phi));
-        const float sub_lvl = (topology == 1 || topology == 2) ? (0.58f + 0.20f * (1.0f - p_morph)) : (0.44f + 0.14f * (1.0f - p_morph));
-        const float chest_anchor = sub_wave * sub_lvl + fund_sin * 0.36f;
+        const float morph_lean = 1.0f - 0.65f * p_morph;
+        const float cmix_lean  = 1.0f - 0.45f * p_cmix;
+        const float sub_lvl = (topology == 1 || topology == 2)
+            ? (0.34f + 0.18f * morph_lean)
+            : ((0.18f + 0.16f * morph_lean) * cmix_lean);
+        const float chest_anchor = sub_wave * sub_lvl + fund_sin * 0.26f;
         // Studio gain-staging: keep Core A nominal peak around 0 dBu (~0.9) so the 24dB Ladder breathes cleanly!
-        ca_l = (ca_l + chest_anchor) * 0.58f;
-        ca_r = (ca_r + chest_anchor) * 0.58f;
+        ca_l = (ca_l + chest_anchor) * 0.62f;
+        ca_r = (ca_r + chest_anchor) * 0.62f;
 
         const float ca_mono = 0.5f * (ca_l + ca_r);
         m_last_core_a = std::min(1.0f, std::abs(ca_mono) * 1.45f * vactrol);
@@ -515,8 +519,9 @@ public:
         // ------------------------------------------------------------------
         const float f_base = static_cast<float>(f0);
         const float env_amt = (topology == 2) ? (0.72f * vactrol + 0.30f * m_flt_env) : (0.34f * vactrol + 0.24f * m_flt_env);
+        const float vel_cut = (m_vel - 0.65f) * 0.14f;
         const float cut_u = std::clamp(p_cut * 0.78f + env_amt * (0.24f + 0.56f * p_cut)
-                                       + p_chaos * 0.30f * cy + aftertouch * 0.25f, 0.0f, 1.0f);
+                                       + vel_cut + p_chaos * 0.28f * cy + aftertouch * 0.25f, 0.0f, 1.0f);
         const float key_tr = std::pow(f_base / 146.83f, 0.45f);
         const float fc = std::clamp(cutoff_param_to_hz(cut_u) * (0.65f + 0.35f * key_tr), 36.0f, sr * 0.41f);
 
@@ -556,8 +561,8 @@ public:
             sw_pre_r = std::tanh(ca_r * hot) * vactrol;
         }
 
-        // Sub-floor chest reinforcement so high-resonance sweeps still rattle the floor!
-        const float sub_floor = sub_wave * vactrol * (0.09f + 0.10f * p_drive);
+        // Controlled resonance bass-floor compensation (keeps low end tight instead of sub-muddy!)
+        const float sub_floor = sub_wave * vactrol * (0.04f + 0.08f * p_drive * p_drive);
         const float lad_l = process_ladder_4p(sw_pre_l, m_lad_l) + sub_floor;
         const float lad_r = process_ladder_4p(sw_pre_r, m_lad_r) + sub_floor;
 
@@ -642,13 +647,16 @@ public:
             m_m2[m] = 2.0f * v2 - m_m2[m];
 
             const float mode_out = v1 * k_m * q_comp * mg * 0.64f;
-            // Wide physical modal stereo radiation lobes!
+            // Physically-accurate frequency-aware stereo radiation:
+            // Low body modes (<260 Hz) radiate omnidirectionally (centered, tight mix punch);
+            // Upper acoustic modes (>300 Hz) open smoothly into crisp physical stereo lobes!
+            const float lobe = std::clamp((mf - 260.0f) / 600.0f, 0.0f, 1.0f) * 0.24f;
             if ((m & 1) == 0) {
-                cb_l += mode_out * 1.24f;
-                cb_r += mode_out * 0.70f;
+                cb_l += mode_out * (1.0f + lobe);
+                cb_r += mode_out * (1.0f - lobe);
             } else {
-                cb_l += mode_out * 0.70f;
-                cb_r += mode_out * 1.24f;
+                cb_l += mode_out * (1.0f - lobe);
+                cb_r += mode_out * (1.0f + lobe);
             }
         }
 
@@ -674,23 +682,23 @@ public:
         if (topology == 0) {
             // 01 CORPUS EXCITE: At 0% = pure Analog Swarm; at 58% = 50/50 Hybrid; at 100% = PURE Physical KÖRPER!
             const float dry_w = 1.0f - body_carve;
-            const float wet_w = 1.58f * p_cmix;
-            yl = lad_l * dry_w + cb_l * wet_w + sub_floor * (0.42f * p_cmix);
-            yr = lad_r * dry_w + cb_r * wet_w + sub_floor * (0.42f * p_cmix);
+            const float wet_w = 1.54f * p_cmix;
+            yl = lad_l * dry_w + cb_l * wet_w;
+            yr = lad_r * dry_w + cb_r * wet_w;
         } else if (topology == 1) {
             // 02 REESE / SWARM: Full-throttle Berghain Analog Swarm + Bold Parallel Corpus Halo!
-            yl = lad_l * (1.06f - 0.42f * p_cmix) + cb_l * (1.28f * p_cmix);
-            yr = lad_r * (1.06f - 0.42f * p_cmix) + cb_r * (1.28f * p_cmix);
+            yl = lad_l * (1.06f - 0.42f * p_cmix) + cb_l * (1.24f * p_cmix);
+            yr = lad_r * (1.06f - 0.42f * p_cmix) + cb_r * (1.24f * p_cmix);
         } else if (topology == 2) {
             // 03 ACID / LPG: Screaming Hard-Sync Ladder + Snappy Physical Acoustic Ring!
-            yl = lad_l * (1.02f - 0.48f * p_cmix) + cb_l * (1.18f * p_cmix);
-            yr = lad_r * (1.02f - 0.48f * p_cmix) + cb_r * (1.18f * p_cmix);
+            yl = lad_l * (1.02f - 0.48f * p_cmix) + cb_l * (1.16f * p_cmix);
+            yr = lad_r * (1.02f - 0.48f * p_cmix) + cb_r * (1.16f * p_cmix);
         } else {
             // 04 CHAOS MONOLITH: Saturated Swarm + Dense Resonant Industrial Corpus!
             const float dry_w = std::max(0.08f, 0.72f - 0.62f * p_cmix);
-            const float wet_w = 0.58f + 1.25f * p_cmix;
-            yl = std::tanh((lad_l * dry_w + cb_l * wet_w) * 1.22f) + sub_floor * 0.35f;
-            yr = std::tanh((lad_r * dry_w + cb_r * wet_w) * 1.22f) + sub_floor * 0.35f;
+            const float wet_w = 0.58f + 1.20f * p_cmix;
+            yl = std::tanh((lad_l * dry_w + cb_l * wet_w) * 1.18f);
+            yr = std::tanh((lad_r * dry_w + cb_r * wet_w) * 1.18f);
         }
 
         // Warm transistor console drive (clean below 50% so Wood stays pure; roars & growls HARD 50% -> 100%!)
@@ -702,11 +710,11 @@ public:
 
         // Vactrol VCA coupling (in Acid/LPG mode makes notes bounce optically!)
         const float vca = (topology == 2) ? (0.10f + 0.90f * vactrol) : 1.0f;
-        const float gain = vca * (0.44f + 0.56f * m_vel) * 0.68f;
+        const float gain = vca * (0.44f + 0.56f * m_vel) * 0.72f;
         m_last_lpg = std::min(1.0f, 0.5f * (std::abs(yl) + std::abs(yr)) * vca);
 
-        // Stereo voice positioning + Lorenz Z drift
-        const float pan = std::clamp(m_pan + p_chaos * 0.30f * cz, -1.0f, 1.0f);
+        // Focused stereo voice positioning + restrained Lorenz Z drift (keeps mix center solid!)
+        const float pan = std::clamp(m_pan + p_chaos * 0.12f * cz, -0.85f, 0.85f);
         const float ang = (pan + 1.0f) * (kPi * 0.25f);
         const float gl = std::cos(ang) * 1.41421356f * gain;
         const float gr = std::sin(ang) * 1.41421356f * gain;
@@ -762,21 +770,29 @@ public:
         m_w = 0;
         m_ch_phi = 0.0f;
         m_lp_l = m_lp_r = 0.0f;
-        m_chest_l = m_chest_r = 0.0f;
+        m_fx_lp_l = m_fx_lp_r = 0.0f;
+        m_rev_lp_l = m_rev_lp_r = 0.0f;
+        m_side_lp1 = m_side_lp2 = 0.0f;
     }
 
     inline void process_sample(float in_l, float in_r, float stage_amt,
                                float &out_l, float &out_r) noexcept {
         const float amt = std::clamp(stage_amt, 0.0f, 1.0f);
-        m_buf_l[m_w] = in_l;
-        m_buf_r[m_w] = in_r;
+        const float sr = static_cast<float>(m_sr);
 
-        // 1. Lush Stereo BBD Ensemble Chorus (classic Juno/Dimension-D analog width!)
-        m_ch_phi += kTwoPi * 0.48f / static_cast<float>(m_sr);
+        // High-pass the FX send @ 220 Hz BEFORE chorus/diffusion so bass & sub NEVER wash out in stereo!
+        const float c_fx_hp = 1.0f - std::exp(-kTwoPi * 220.0f / sr);
+        m_fx_lp_l += c_fx_hp * (in_l - m_fx_lp_l);
+        m_fx_lp_r += c_fx_hp * (in_r - m_fx_lp_r);
+        const float send_l = in_l - m_fx_lp_l;
+        const float send_r = in_r - m_fx_lp_r;
+
+        // 1. Clean Stereo BBD Ensemble Chorus (runs on >220 Hz only — crystal width, zero bass mud!)
+        m_ch_phi += kTwoPi * 0.44f / sr;
         if (m_ch_phi >= kTwoPi) m_ch_phi -= kTwoPi;
         const float lfo1 = std::sin(m_ch_phi);
         const float lfo2 = std::sin(m_ch_phi * 1.37f + 2.094f);
-        const float sr_ms = static_cast<float>(m_sr) * 0.001f;
+        const float sr_ms = sr * 0.001f;
 
         auto rd = [&](const float *buf, float d_smp) noexcept -> float {
             const float rp = static_cast<float>(m_w) - d_smp;
@@ -785,39 +801,53 @@ public:
             return buf[i0 & kBufMask] + f * (buf[(i0 + 1) & kBufMask] - buf[i0 & kBufMask]);
         };
 
-        const float ch_l = 0.5f * (rd(m_buf_l, (8.5f + 3.2f * lfo1) * sr_ms) + rd(m_buf_r, (13.0f - 2.8f * lfo2) * sr_ms));
-        const float ch_r = 0.5f * (rd(m_buf_r, (9.2f - 3.2f * lfo1) * sr_ms) + rd(m_buf_l, (14.1f + 2.8f * lfo2) * sr_ms));
+        const float ch_l = 0.5f * (rd(m_buf_l, (8.2f + 2.6f * lfo1) * sr_ms) + rd(m_buf_r, (12.4f - 2.3f * lfo2) * sr_ms));
+        const float ch_r = 0.5f * (rd(m_buf_r, (8.9f - 2.6f * lfo1) * sr_ms) + rd(m_buf_l, (13.3f + 2.3f * lfo2) * sr_ms));
 
-        // 2. Cavernous Berlin Concrete Warehouse Diffusion Taps (prime-ratio stereo slap/wash)
-        const float diff_l = 0.34f * rd(m_buf_r, 47.0f * sr_ms) + 0.28f * rd(m_buf_l, 89.0f * sr_ms) + 0.22f * rd(m_buf_r, 151.0f * sr_ms);
-        const float diff_r = 0.34f * rd(m_buf_l, 53.0f * sr_ms) + 0.28f * rd(m_buf_r, 97.0f * sr_ms) + 0.22f * rd(m_buf_l, 163.0f * sr_ms);
+        // 2. Sculpted Berlin Concrete Warehouse Diffusion Taps (band-limited 320 Hz .. 4.4 kHz — sits cleanly in any mix!)
+        const float diff_l = 0.34f * rd(m_buf_r, 41.0f * sr_ms) + 0.28f * rd(m_buf_l, 79.0f * sr_ms) + 0.20f * rd(m_buf_r, 131.0f * sr_ms);
+        const float diff_r = 0.34f * rd(m_buf_l, 47.0f * sr_ms) + 0.28f * rd(m_buf_r, 89.0f * sr_ms) + 0.20f * rd(m_buf_l, 143.0f * sr_ms);
 
-        const float c_lp = 1.0f - std::exp(-kTwoPi * 3600.0f / static_cast<float>(m_sr));
+        const float c_lp = 1.0f - std::exp(-kTwoPi * 5600.0f / sr);
         m_lp_l += c_lp * (diff_l - m_lp_l);
         m_lp_r += c_lp * (diff_r - m_lp_r);
 
-        // Controlled cross-feedback builds dark Berlin warehouse reverb tail
-        const float fb = amt * 0.32f;
-        m_buf_l[m_w] = std::tanh(in_l + m_lp_r * fb);
-        m_buf_r[m_w] = std::tanh(in_r + m_lp_l * fb);
+        const float c_rev_hp = 1.0f - std::exp(-kTwoPi * 300.0f / sr);
+        m_rev_lp_l += c_rev_hp * (m_lp_l - m_rev_lp_l);
+        m_rev_lp_r += c_rev_hp * (m_lp_r - m_rev_lp_r);
+        const float space_l = m_lp_l - m_rev_lp_l;
+        const float space_r = m_lp_r - m_rev_lp_r;
+
+        // Clean high-passed cross-feedback prevents low-mid mud buildup in reverb tail
+        const float fb = amt * 0.28f;
+        m_buf_l[m_w] = std::tanh(send_l + space_r * fb);
+        m_buf_r[m_w] = std::tanh(send_r + space_l * fb);
         m_w = (m_w + 1) & kBufMask;
 
+        // Dry signal stays 100% punchy & front-of-mix; chorus & warehouse halo bloom cleanly above 220 Hz
         const float chorus_w = amt * 0.42f;
-        const float space_w  = amt * amt * 0.55f;
-        const float mix_l = in_l * (1.0f - chorus_w * 0.35f) + ch_l * chorus_w + m_lp_l * space_w;
-        const float mix_r = in_r * (1.0f - chorus_w * 0.35f) + ch_r * chorus_w + m_lp_r * space_w;
+        const float space_w  = amt * amt * 0.56f;
+        const float mix_l = in_l + ch_l * chorus_w + space_l * space_w;
+        const float mix_r = in_r + ch_r * chorus_w + space_r * space_w;
 
-        // Warm Berlin Analog Low-End Chest Shelf (+2.0 dB below 150 Hz) + Clean Console Headroom!
-        const float c_chest = 1.0f - std::exp(-kTwoPi * 155.0f / static_cast<float>(m_sr));
-        m_chest_l += c_chest * (mix_l - m_chest_l);
-        m_chest_r += c_chest * (mix_r - m_chest_r);
-        const float fat_l = mix_l + 0.26f * m_chest_l;
-        const float fat_r = mix_r + 0.26f * m_chest_r;
+        // 3. Mastering Elliptical Sub Mono-Maker (2-pole 12 dB/oct Side HPF @ 155 Hz):
+        //    Locks sub & low-bass dead-center (zero stereo mud / zero mono-sum phase loss),
+        //    while keeping upper mids & highs wide, dimensional, and crystal-clear in the mix!
+        const float mid  = 0.5f * (mix_l + mix_r);
+        const float side = 0.5f * (mix_l - mix_r);
+        const float c_mono = 1.0f - std::exp(-kTwoPi * 155.0f / sr);
+        m_side_lp1 += c_mono * (side - m_side_lp1);
+        const float side_hp1 = side - m_side_lp1;
+        m_side_lp2 += c_mono * (side_hp1 - m_side_lp2);
+        const float clean_side = (side_hp1 - m_side_lp2) * 0.88f;
+
+        const float foc_l = mid + clean_side;
+        const float foc_r = mid - clean_side;
 
         // Open headroom console stage: preserves transients on single notes & chords instead of brickwalling!
-        const float sat = 0.72f + amt * 0.45f;
-        out_l = (std::tanh(fat_l * sat) / sat) * 0.84f;
-        out_r = (std::tanh(fat_r * sat) / sat) * 0.84f;
+        const float sat = 0.72f + amt * 0.38f;
+        out_l = (std::tanh(foc_l * sat) / sat) * 0.86f;
+        out_r = (std::tanh(foc_r * sat) / sat) * 0.86f;
     }
 
 private:
@@ -826,7 +856,9 @@ private:
     float m_buf_r[32768]{};
     int m_w{0};
     float m_ch_phi{0.0f}, m_lp_l{0.0f}, m_lp_r{0.0f};
-    float m_chest_l{0.0f}, m_chest_r{0.0f};
+    float m_fx_lp_l{0.0f}, m_fx_lp_r{0.0f};
+    float m_rev_lp_l{0.0f}, m_rev_lp_r{0.0f};
+    float m_side_lp1{0.0f}, m_side_lp2{0.0f};
 };
 
 // ============================================================================
@@ -851,6 +883,7 @@ public:
         m_dc_xl = m_dc_yl = m_dc_xr = m_dc_yr = 0.0f;
         m_meter_l = m_meter_r = 0.0f;
         m_e_core_a = m_e_body = m_e_lpg = 0.0f;
+        m_poly_norm = 1.0f;
         m_scope_pos = m_scope_sub = m_scope_holdoff = m_scope_wait = m_chaos_accum = 0;
         m_scope_prev = 0.0f;
         m_scope_capturing = m_scope_ready = false;
@@ -886,16 +919,16 @@ public:
         if (alloc == VoiceAllocMode::Uni2) {
             const int v0 = alloc_voice();
             const uint64_t age0 = ++m_age_counter;
-            m_voices[v0].note_on(key, vel, note_id, -9.0f, -0.78f, age0, false, static_cast<uint32_t>(age0));
+            m_voices[v0].note_on(key, vel, note_id, -9.0f, -0.46f, age0, false, static_cast<uint32_t>(age0));
             const int v1 = alloc_voice();
             const uint64_t age1 = ++m_age_counter;
-            m_voices[v1].note_on(key, vel, note_id, +9.0f, +0.78f, age1, false, static_cast<uint32_t>(age1 + 11u));
+            m_voices[v1].note_on(key, vel, note_id, +9.0f, +0.46f, age1, false, static_cast<uint32_t>(age1 + 11u));
             return;
         }
 
         const int vi = alloc_voice();
         const uint64_t age = ++m_age_counter;
-        static constexpr float kPans[8] = {-0.45f, +0.45f, -0.18f, +0.18f, -0.68f, +0.68f, -0.08f, +0.08f};
+        static constexpr float kPans[8] = {-0.18f, +0.18f, -0.08f, +0.08f, -0.26f, +0.26f, -0.04f, +0.04f};
         m_voices[vi].note_on(key, vel, note_id, 0.0f, kPans[vi & 7], age, false, static_cast<uint32_t>(age + vi * 17));
     }
 
@@ -950,13 +983,15 @@ public:
             }
         }
 
-        // 2. Sum 8 Polyphonic Hybrid Voices
+        // 2. Sum 8 Polyphonic Hybrid Voices with smooth chord headroom compensation
         const float bend_ratio = (std::abs(m_pitch_bend_st) > 1e-4f)
             ? std::pow(2.0f, m_pitch_bend_st / 12.0f) : 1.0f;
         float sum_l = 0.0f, sum_r = 0.0f;
         float ca = 0.0f, cb = 0.0f, cl = 0.0f;
+        int n_active = 0;
         for (auto &v : m_voices) {
             if (!v.active()) continue;
+            ++n_active;
             float vl = 0.0f, vr = 0.0f;
             v.process_sample(p, topology, bend_ratio, m_mod_wheel, m_aftertouch, cx, cy, cz, vl, vr);
             sum_l += vl;
@@ -965,6 +1000,11 @@ public:
             cb = std::max(cb, v.body_env());
             cl = std::max(cl, v.lpg_env());
         }
+        const float target_norm = (n_active > 1) ? std::pow(static_cast<float>(n_active), -0.28f) : 1.0f;
+        const float c_pn = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.025f * static_cast<float>(m_sr)));
+        m_poly_norm += c_pn * (target_norm - m_poly_norm);
+        sum_l *= m_poly_norm;
+        sum_r *= m_poly_norm;
         m_e_core_a = std::max(ca, m_e_core_a * 0.9992f);
         m_e_body   = std::max(cb, m_e_body   * 0.9992f);
         m_e_lpg    = std::max(cl, m_e_lpg    * 0.9992f);
@@ -1072,6 +1112,7 @@ private:
     float m_dc_xl{0.0f}, m_dc_yl{0.0f}, m_dc_xr{0.0f}, m_dc_yr{0.0f};
     float m_meter_l{0.0f}, m_meter_r{0.0f};
     float m_e_core_a{0.0f}, m_e_body{0.0f}, m_e_lpg{0.0f};
+    float m_poly_norm{1.0f};
 
     float m_scope_buf[128]{};
     int m_scope_pos{0}, m_scope_sub{0}, m_scope_holdoff{0}, m_scope_wait{0}, m_chaos_accum{0};

@@ -211,6 +211,47 @@ int main() {
         assert(dsp.active_voice_count() == 0);
     }
 
+    // 6. Mix-Placement & Stereo-Focus Audit:
+    //    Even on a 4-note chord with cranked SWARM (80%) + CORPUS (70%) + WAREHOUSE STAGE (75%),
+    //    sub/bass (<140 Hz) MUST stay mono-focused (no muddy stereo wash!) while mids/highs (>400 Hz) stay wide!
+    {
+        AethelKoerperDsp dsp;
+        dsp.set_sample_rate(kSr);
+        dsp.reset();
+        float pm[12];
+        std::memcpy(pm, def_p, sizeof(pm));
+        pm[pid_SWARM]        = 0.80f;
+        pm[pid_CORPUS_MIX]   = 0.70f;
+        pm[pid_BERLIN_STAGE] = 0.75f;
+        pm[pid_MATERIAL]     = 0.60f;
+        dsp.trigger_test_chord();
+
+        const float a_lo = 1.0f - std::exp(-kTwoPi * 140.0f / static_cast<float>(kSr));
+        const float a_hi = 1.0f - std::exp(-kTwoPi * 400.0f / static_cast<float>(kSr));
+        float m_lo = 0.0f, s_lo = 0.0f, m_hi_lp = 0.0f, s_hi_lp = 0.0f;
+        double e_mid_lo = 0.0, e_side_lo = 0.0, e_mid_hi = 0.0, e_side_hi = 0.0;
+        for (int i = 0; i < 32000; ++i) {
+            float ol = 0.0f, or_ = 0.0f;
+            dsp.process_sample(pm, 0, VoiceAllocMode::Poly8, nullptr, ol, or_);
+            const float mid  = 0.5f * (ol + or_);
+            const float side = 0.5f * (ol - or_);
+            m_lo += a_lo * (mid - m_lo);
+            s_lo += a_lo * (side - s_lo);
+            m_hi_lp += a_hi * (mid - m_hi_lp);
+            s_hi_lp += a_hi * (side - s_hi_lp);
+            const float m_hi = mid - m_hi_lp;
+            const float s_hi = side - s_hi_lp;
+            e_mid_lo += m_lo * m_lo; e_side_lo += s_lo * s_lo;
+            e_mid_hi += m_hi * m_hi; e_side_hi += s_hi * s_hi;
+        }
+        const double low_sm_ratio  = std::sqrt(e_side_lo / (e_mid_lo + 1e-12));
+        const double high_sm_ratio = std::sqrt(e_side_hi / (e_mid_hi + 1e-12));
+        std::printf("  [STEREO FOCUS AUDIT] <140Hz Side/Mid=%.3f (mono-locked) | >400Hz Side/Mid=%.3f (wide upper stereo)\n",
+                    low_sm_ratio, high_sm_ratio);
+        assert(low_sm_ratio < 0.22);
+        assert(high_sm_ratio > low_sm_ratio * 1.8);
+    }
+
     std::printf("[PASS] Aethel KOERPER v2 Flagship verified (Analog Swarm + 8-Mode Corpus + 24dB ODE Ladder + Lorenz, max pitch err=%.2f cents, peak=%.3f).\n",
                 max_cents, max_pk);
     return 0;

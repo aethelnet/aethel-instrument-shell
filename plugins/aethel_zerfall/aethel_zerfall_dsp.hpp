@@ -190,6 +190,7 @@ public:
         m_dc_x_l = m_dc_y_l = 0.0f;
         m_dc_x_r = m_dc_y_r = 0.0f;
         m_fold_dc_l = m_fold_dc_r = 0.0f;
+        m_az_side_lp1 = m_az_side_lp2 = 0.0f;
         m_hiss_lp_l = m_hiss_lp_r = 0.0f;
         m_hiss_hp_l = m_hiss_hp_r = 0.0f;
         m_crackle_env = 0.0f;
@@ -252,11 +253,13 @@ public:
 
         // --------------------------------------------------------------------
         // Stage 2: SP-1200 Fractional Sample-Rate Decimation + TPDF Quantizer
+        //   Sample-rate invariant: hits exact target Hz at 44.1k, 48k, AND HQ 2X (96k)!
         // --------------------------------------------------------------------
         const float dac_scale = (mode == TOPO_SP1200_DAC || mode == TOPO_FULL_ZERFALL) ? 1.0f : 0.45f;
         const float eff_crush = crush * dac_scale;
         if (eff_crush > 0.004f) {
-            const float sr_ratio = 1.0f / std::exp2(eff_crush * 5.321928f); // 1.0 .. 1/40
+            const float target_sr = crush_to_sample_rate_hz(eff_crush, 48000.0);
+            const float sr_ratio = std::clamp(target_sr * m_inv_sr, 0.005f, 1.0f);
             m_phase_acc += sr_ratio;
             if (m_phase_acc >= 1.0f) {
                 m_phase_acc -= 1.0f;
@@ -404,8 +407,19 @@ public:
             m_last_azimuth_ms = mod_r_ms - mod_l_ms;
             const float dl = std::max(2.0f, (base_ms + mod_l_ms) * ms_to_smp);
             const float dr = std::max(2.0f, (base_ms + mod_r_ms) * ms_to_smp);
-            const float wl = read_cubic(m_buf_l.data(), m_wr, dl);
-            const float wr_ = read_cubic(m_buf_r.data(), m_wr, dr);
+            float wl = read_cubic(m_buf_l.data(), m_wr, dl);
+            float wr_ = read_cubic(m_buf_r.data(), m_wr, dr);
+            // Bass-Safe Azimuth Mono-Maker (2-pole 12 dB/oct Side HPF @ 145 Hz):
+            // Keeps sub-bass phase dead-locked while upper tape azimuth drifts organically!
+            const float w_mid  = 0.5f * (wl + wr_);
+            const float w_side = 0.5f * (wl - wr_);
+            const float c_az = 1.0f - std::exp(-6.2831853f * 145.0f * m_inv_sr);
+            m_az_side_lp1 = flush_denorm(m_az_side_lp1 + c_az * (w_side - m_az_side_lp1));
+            const float hp1 = w_side - m_az_side_lp1;
+            m_az_side_lp2 = flush_denorm(m_az_side_lp2 + c_az * (hp1 - m_az_side_lp2));
+            const float clean_side = hp1 - m_az_side_lp2;
+            wl  = w_mid + clean_side;
+            wr_ = w_mid - clean_side;
             const float fade = std::min(1.0f, eff_wob * 25.0f);
             out_l = mix_l * (1.0f - fade) + wl * fade;
             out_r = mix_r * (1.0f - fade) + wr_ * fade;
@@ -415,6 +429,18 @@ public:
             out_r = mix_r;
         }
         m_wr = (m_wr + 1u) & kDelayMask;
+
+        // Hot-input safe C1 console headroom ceiling (-0.3 dBFS = 0.966f) when wet is engaged;
+        // bit-exact bypass at Mix=0 and bit-exact identity below 0.86!
+        if (mix > 0.001f) {
+            auto soft_ceil = [](float x) noexcept -> float {
+                const float a = std::abs(x);
+                if (a <= 0.86f) return x;
+                return std::copysign(0.86f + 0.106f * std::tanh((a - 0.86f) / 0.106f), x);
+            };
+            out_l = soft_ceil(out_l);
+            out_r = soft_ceil(out_r);
+        }
 
         // Capture decimated oscilloscope waveform for CAD display
         if (++m_scope_decim >= 6) {
@@ -474,6 +500,7 @@ private:
     float m_ic1_l{0.0f}, m_ic2_l{0.0f}, m_ic1_r{0.0f}, m_ic2_r{0.0f};
     float m_dc_x_l{0.0f}, m_dc_y_l{0.0f}, m_dc_x_r{0.0f}, m_dc_y_r{0.0f};
     float m_fold_dc_l{0.0f}, m_fold_dc_r{0.0f};
+    float m_az_side_lp1{0.0f}, m_az_side_lp2{0.0f};
     float m_hiss_lp_l{0.0f}, m_hiss_lp_r{0.0f}, m_hiss_hp_l{0.0f}, m_hiss_hp_r{0.0f};
     float m_crackle_env{0.0f}, m_dropout_env{1.0f}, m_noise_gate_env{0.0f};
     uint32_t m_rng{0xA37E1C45u};

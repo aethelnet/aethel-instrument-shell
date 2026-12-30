@@ -97,6 +97,36 @@ int main() {
     }
     assert(tail_peak < 1e-5f);
 
+    // 6. Hot-Input Safe Ceiling & Bass-Safe Azimuth Wobble Audit (+9 dB drive & 80% Wobble!)
+    {
+        dsp.set_sample_rate(48000.0);
+        dsp.reset();
+        float hot_pk = 0.0f;
+        double lo_mid_sq = 0.0, lo_side_sq = 0.0;
+        for (int i = 0; i < 16000; ++i) {
+            const float t = static_cast<float>(i) / 48000.0f;
+            const float x = 2.2f * std::sin(6.2831853f * 75.0f * t) + 0.8f * std::sin(6.2831853f * 1800.0f * t);
+            dsp.process_sample(x, x, 0.65f, 0.25f, 0.80f, 0.72f, 0.10f, 0.85f, 3, yl, yr);
+            hot_pk = std::max(hot_pk, std::max(std::abs(yl), std::abs(yr)));
+        }
+        dsp.reset();
+        for (int i = 0; i < 12000; ++i) {
+            const float t = static_cast<float>(i) / 48000.0f;
+            const float sub = 0.55f * std::sin(6.2831853f * 75.0f * t);
+            dsp.process_sample(sub, sub, 0.35f, 0.0f, 0.85f, 0.80f, 0.0f, 1.0f, 0, yl, yr);
+            if (i >= 4000) {
+                const float m = 0.5f * (yl + yr);
+                const float s = 0.5f * (yl - yr);
+                lo_mid_sq += m * m;
+                lo_side_sq += s * s;
+            }
+        }
+        const double sm = std::sqrt(lo_side_sq / (lo_mid_sq + 1e-12));
+        std::printf("  [Hot+Bass-Safe Audit] +9dB hot_pk=%.3f (<=0.97) | 75Hz Wobble Side/Mid=%.4f (mono-locked)\n", hot_pk, sm);
+        assert(hot_pk <= 0.97f);
+        assert(sm < 0.15);
+    }
+
     std::printf("[PASS] Aethel ZERFALL DSP, 4 topologies x 7 params & silence-gated tape hiss/dither verified.\n");
     return 0;
 }

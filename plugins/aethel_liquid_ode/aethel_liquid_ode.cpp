@@ -1175,6 +1175,7 @@ void plug_on_main_thread(const struct clap_plugin * /*plugin*/) {
 
 const clap_plugin_t *aethel_create_plugin(const clap_host_t *host) {
     auto *plug = new AethelLiquidOdePlug();
+    plug->shell_params.hq_2x.store(true, std::memory_order_relaxed); // Default 2x Polyphase HQ (0 latency, silky nonlinear ODE saturation)
     plug->host = host;
     plug->plugin.desc = &s_aethel_liquid_ode_desc;
     plug->plugin.plugin_data = plug;

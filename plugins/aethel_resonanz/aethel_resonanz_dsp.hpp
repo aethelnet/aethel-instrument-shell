@@ -250,6 +250,8 @@ public:
         m_gwr = 0;
         m_gfb_l = m_gfb_r = 0.0f;
         m_dc_xl = m_dc_yl = m_dc_xr = m_dc_yr = 0.0f;
+        m_smear_hp_l = m_smear_hp_r = 0.0f;
+        m_wet_side_lp1 = m_wet_side_lp2 = 0.0f;
         m_rng = 0x51A7E93Du;
         m_grains[0] = {0.0f, 0.0f, 0.0f, 1.0f};
         m_grains[1] = {0.0f, 0.0f, 0.5f, -0.5f};
@@ -370,26 +372,51 @@ public:
         m_gfb_r = flush_denorm(gr * 0.72f);
         m_grain_peak = std::max(0.5f * (std::abs(gl) + std::abs(gr)), m_grain_peak * m_env_decay);
 
-        // Stage 3: Pre-Diffuse Asymmetric Console Warmth + DC Block
-        float sculpt_l = comb_sum_l * (1.0f - smear * 0.42f) + gl * (smear * 0.78f);
-        float sculpt_r = comb_sum_r * (1.0f - smear * 0.42f) + gr * (smear * 0.78f);
+        // Stage 3: High-Pass Stereo Grain Smear @ 160 Hz (keeps bass clean!) + Asymmetric Console Warmth + DC Block
+        const float c_shp = 1.0f - std::exp(-6.2831853f * 160.0f / std::max(8000.0f, m_sr));
+        m_smear_hp_l = flush_denorm(m_smear_hp_l + c_shp * (gl - m_smear_hp_l));
+        m_smear_hp_r = flush_denorm(m_smear_hp_r + c_shp * (gr - m_smear_hp_r));
+        const float clean_gl = gl - m_smear_hp_l;
+        const float clean_gr = gr - m_smear_hp_r;
+
+        float sculpt_l = comb_sum_l * (1.0f - smear * 0.42f) + clean_gl * (smear * 0.78f);
+        float sculpt_r = comb_sum_r * (1.0f - smear * 0.42f) + clean_gr * (smear * 0.78f);
 
         const float norm_d = 1.0f / (0.62f + 0.38f * drive);
         sculpt_l = (std::tanh((sculpt_l + 0.035f * drv_n) * drive) - std::tanh(0.035f * drv_n * drive)) * norm_d;
         sculpt_r = (std::tanh((sculpt_r - 0.035f * drv_n) * drive) + std::tanh(0.035f * drv_n * drive)) * norm_d;
 
-        const float dcl = sculpt_l - m_dc_xl + 0.9975f * m_dc_yl;
+        float dcl = sculpt_l - m_dc_xl + 0.9975f * m_dc_yl;
         m_dc_xl = sculpt_l;
         m_dc_yl = flush_denorm(dcl);
-        const float dcr = sculpt_r - m_dc_xr + 0.9975f * m_dc_yr;
+        float dcr = sculpt_r - m_dc_xr + 0.9975f * m_dc_yr;
         m_dc_xr = sculpt_r;
         m_dc_yr = flush_denorm(dcr);
+
+        // Wet Sub Mono-Maker (2-pole 12 dB/oct Side HPF @ 145 Hz): resonator lows stay centered, shimmer stays wide!
+        const float w_mid  = 0.5f * (dcl + dcr);
+        const float w_side = 0.5f * (dcl - dcr);
+        const float c_wm = 1.0f - std::exp(-6.2831853f * 145.0f / std::max(8000.0f, m_sr));
+        m_wet_side_lp1 = flush_denorm(m_wet_side_lp1 + c_wm * (w_side - m_wet_side_lp1));
+        const float whp1 = w_side - m_wet_side_lp1;
+        m_wet_side_lp2 = flush_denorm(m_wet_side_lp2 + c_wm * (whp1 - m_wet_side_lp2));
+        const float w_clean_side = whp1 - m_wet_side_lp2;
+        dcl = w_mid + w_clean_side;
+        dcr = w_mid - w_clean_side;
 
         float s_l = in_l * dry + dcl * wet;
         float s_r = in_r * dry + dcr * wet;
         if (!std::isfinite(s_l) || !std::isfinite(s_r)) {
             reset();
             s_l = s_r = 0.0f;
+        } else if (wet > 0.001f) {
+            auto soft_ceil = [](float x) noexcept -> float {
+                const float a = std::abs(x);
+                if (a <= 0.88f) return x;
+                return std::copysign(0.88f + 0.086f * std::tanh((a - 0.88f) / 0.086f), x);
+            };
+            s_l = soft_ceil(s_l);
+            s_r = soft_ceil(s_r);
         }
         out_l = s_l;
         out_r = s_r;
@@ -491,6 +518,8 @@ private:
 
     float m_dc_xl{0.0f}, m_dc_yl{0.0f};
     float m_dc_xr{0.0f}, m_dc_yr{0.0f};
+    float m_smear_hp_l{0.0f}, m_smear_hp_r{0.0f};
+    float m_wet_side_lp1{0.0f}, m_wet_side_lp2{0.0f};
 };
 
 } // namespace aethel_resonanz
