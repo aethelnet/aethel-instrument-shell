@@ -1681,16 +1681,22 @@ public:
         if (os_mode == 1) {
             float u0, u1;
             m_st0.upsample(x, u0, u1);
-            return m_st0.downsample(fn(u0), fn(u1));
+            const float y0 = fn(u0);
+            const float y1 = fn(u1);
+            return m_st0.downsample(y0, y1);
         }
         if (os_mode == 2) {
             float a0, a1;
             m_st0.upsample(x, a0, a1);
             float b0, b1, b2, b3;
             m_st1.upsample(a0, b0, b1);
-            const float d0 = m_st1.downsample(fn(b0), fn(b1));
+            const float y0 = fn(b0);
+            const float y1 = fn(b1);
+            const float d0 = m_st1.downsample(y0, y1);
             m_st1.upsample(a1, b2, b3);
-            const float d1 = m_st1.downsample(fn(b2), fn(b3));
+            const float y2 = fn(b2);
+            const float y3 = fn(b3);
+            const float d1 = m_st1.downsample(y2, y3);
             return m_st0.downsample(d0, d1);
         }
         float a0, a1;
@@ -1700,12 +1706,18 @@ public:
             m_st1.upsample(a, b0, b1);
             float c0, c1, c2, c3;
             m_st2.upsample(b0, c0, c1);
-            const float e0 = m_st2.downsample(fn(c0), fn(c1));
+            const float y0 = fn(c0);
+            const float y1 = fn(c1);
+            const float e0 = m_st2.downsample(y0, y1);
             m_st2.upsample(b1, c2, c3);
-            const float e1 = m_st2.downsample(fn(c2), fn(c3));
+            const float y2 = fn(c2);
+            const float y3 = fn(c3);
+            const float e1 = m_st2.downsample(y2, y3);
             return m_st1.downsample(e0, e1);
         };
-        return m_st0.downsample(run4(a0), run4(a1));
+        const float d0 = run4(a0);
+        const float d1 = run4(a1);
+        return m_st0.downsample(d0, d1);
     }
 
     // Upsample 1 sample into `1<<os_mode` samples (up to 8)
@@ -1735,6 +1747,8 @@ public:
     }
 
     // Generator-only downsampler (Synth mode: produces `factor` samples -> bandlimited 1x sample)
+    // Explicitly sequences every `gen()` call into local temporaries so C++ argument
+    // evaluation order (GCC right-to-left vs Clang left-to-right) NEVER swaps samples!
     template <typename GenFn>
     inline float generate_mono(int os_mode, GenFn &&gen) noexcept {
         if (os_mode <= 0) return gen();
@@ -1744,15 +1758,27 @@ public:
             return m_st0.downsample(y0, y1);
         }
         if (os_mode == 2) {
-            const float d0 = m_st1.downsample(gen(), gen());
-            const float d1 = m_st1.downsample(gen(), gen());
+            const float y0 = gen();
+            const float y1 = gen();
+            const float d0 = m_st1.downsample(y0, y1);
+            const float y2 = gen();
+            const float y3 = gen();
+            const float d1 = m_st1.downsample(y2, y3);
             return m_st0.downsample(d0, d1);
         }
-        const float e0 = m_st2.downsample(gen(), gen());
-        const float e1 = m_st2.downsample(gen(), gen());
+        const float y0 = gen();
+        const float y1 = gen();
+        const float e0 = m_st2.downsample(y0, y1);
+        const float y2 = gen();
+        const float y3 = gen();
+        const float e1 = m_st2.downsample(y2, y3);
         const float d0 = m_st1.downsample(e0, e1);
-        const float e2 = m_st2.downsample(gen(), gen());
-        const float e3 = m_st2.downsample(gen(), gen());
+        const float y4 = gen();
+        const float y5 = gen();
+        const float e2 = m_st2.downsample(y4, y5);
+        const float y6 = gen();
+        const float y7 = gen();
+        const float e3 = m_st2.downsample(y6, y7);
         const float d1 = m_st1.downsample(e2, e3);
         return m_st0.downsample(d0, d1);
     }

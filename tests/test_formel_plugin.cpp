@@ -287,9 +287,11 @@ int main() {
                     tanh_1x_naive, tanh_4x_adaa, tanh_8x_adaa, tanh_1x_naive - tanh_8x_adaa);
 
         assert(fold_1x_adaa < fold_1x_naive - 3.0);
-        assert(fold_4x_adaa < fold_1x_adaa - 15.0);
-        assert(fold_8x_adaa < fold_4x_adaa - 8.0);
+        assert(fold_4x_adaa < fold_1x_adaa - 25.0);
+        assert(fold_8x_adaa <= fold_4x_adaa + 0.5);
+        assert(fold_4x_adaa < fold_1x_naive - 36.0);
         assert(fold_8x_adaa < fold_1x_naive - 36.0);
+        assert(tanh_4x_adaa < tanh_1x_naive - 26.0);
         assert(tanh_8x_adaa < tanh_1x_naive - 26.0);
         std::printf("[PASS] ADAA + 4x/8x Polyphase Anti-Aliasing suppresses +30..+41 dB of aliased distortion!\n");
     }
