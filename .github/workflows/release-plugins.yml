@@ -79,11 +79,11 @@ jobs:
               cp docs/formulas/imports/* "$STAGE/Formelsammlung/imports/"
               cat <<EOF >> "$STAGE/README_INSTALL.txt"
 
-          OPTIONAL FORMELSAMMLUNG (106+ OPEN FORMULAS + Pd/Max/SC/Csound IMPORTS):
+          OPTIONAL FORMELSAMMLUNG (106+ OPEN FORMULAS + Faust/Pd/Max/SC/Csound IMPORTS):
           - Copy the contents of "Formelsammlung/" into:
             ~/.config/aethel-audio/formulas/
           - Click [RESCAN] inside the plugin to load all packs & sample patches.
-          - Paste raw code/JSON, copy a patch file in Explorer/Finder/Files and click [PASTE], or drag-and-drop .pd / .maxpat / .gendsp / .scd / .csd / .orc / .aethel files directly onto the plugin window (auto-saves a copy to formulas/imports/).
+          - Paste raw code/JSON, copy a patch file in Explorer/Finder/Files and click [PASTE], or drag-and-drop .dsp / .pd / .maxpat / .gendsp / .scd / .csd / .orc / .aethel files directly onto the plugin window (auto-saves a copy to formulas/imports/).
           EOF
             fi
             (cd dist && zip -r "${slug}-Linux-x64.zip" "${slug}-Linux-x64")
@@ -163,11 +163,11 @@ jobs:
               Copy-Item "docs\formulas\imports\*" "$stage\Formelsammlung\imports\"
               @"
 
-          OPTIONAL FORMELSAMMLUNG (106+ OPEN FORMULAS + Pd/Max/SC/Csound IMPORTS):
+          OPTIONAL FORMELSAMMLUNG (106+ OPEN FORMULAS + Faust/Pd/Max/SC/Csound IMPORTS):
           - Copy the contents of "Formelsammlung\" into:
             %APPDATA%\AethelAudio\formulas\
           - Click [RESCAN] inside the plugin to load all packs & sample patches.
-          - Paste raw code/JSON, copy a patch file in Explorer/Finder/Files and click [PASTE], or drag-and-drop .pd / .maxpat / .gendsp / .scd / .csd / .orc / .aethel files directly onto the plugin window (auto-saves a copy to formulas/imports/).
+          - Paste raw code/JSON, copy a patch file in Explorer/Finder/Files and click [PASTE], or drag-and-drop .dsp / .pd / .maxpat / .gendsp / .scd / .csd / .orc / .aethel files directly onto the plugin window (auto-saves a copy to formulas/imports/).
           "@ | Add-Content -Path "$stage\README_INSTALL.txt" -Encoding UTF8
             }
             Compress-Archive -Path $stage -DestinationPath "dist\$($p.slug)-Windows-x64.zip" -Force
@@ -264,11 +264,11 @@ jobs:
               cp docs/formulas/imports/* "$STAGE/Formelsammlung/imports/"
               cat <<EOF >> "$STAGE/README_INSTALL.txt"
 
-          OPTIONAL FORMELSAMMLUNG (106+ OPEN FORMULAS + Pd/Max/SC/Csound IMPORTS):
+          OPTIONAL FORMELSAMMLUNG (106+ OPEN FORMULAS + Faust/Pd/Max/SC/Csound IMPORTS):
           - Copy the contents of "Formelsammlung/" into:
             ~/Library/Application Support/AethelAudio/formulas/
           - Click [RESCAN] inside the plugin to load all packs & sample patches.
-          - Paste raw code/JSON, copy a patch file in Finder and click [PASTE], or drag-and-drop .pd / .maxpat / .gendsp / .scd / .csd / .orc / .aethel files directly onto the plugin window (auto-saves a copy to formulas/imports/).
+          - Paste raw code/JSON, copy a patch file in Finder and click [PASTE], or drag-and-drop .dsp / .pd / .maxpat / .gendsp / .scd / .csd / .orc / .aethel files directly onto the plugin window (auto-saves a copy to formulas/imports/).
           EOF
             fi
             (cd dist && zip -r "${slug}-macOS-Universal.zip" "${slug}-macOS-Universal")
@@ -323,11 +323,12 @@ jobs:
             --title "Aethel Lab Free Suite $TAG — X01 Aethel FORMEL & FORMEL FX + 7 Berlin DSP Plugins" \
             --notes "Free & DRM-free release ($TAG) for Windows x64 & Linux x64 (VST3 / CLAP / LV2, plus macOS Universal AUv2/VST3/CLAP/LV2 attached asynchronously).
 
-          NEW IN $TAG: X01 Aethel FORMEL (8-Voice Polyphonic Math Synth) & Aethel FORMEL FX (Stereo Math DSP Effect) — now 100% Free!
+          NEW IN $TAG: Faust .dsp Block-Diagram Transpiler + Live Browser WASM Demo (https://audio.aethelburg.network/)!
+          - X01 Aethel FORMEL (8-Voice Polyphonic Math Synth) & Aethel FORMEL FX (Stereo Math DSP Effect) — 100% Free!
           - Type or edit equations in real time with ADAA & 1x/2x/4x/8x Polyphase Halfband anti-aliasing and auto-mapped Braun precision dials.
           - Modular FLOW view: auto-parses equations into a visual signal-flow rack with 3-state spatial routing (< / > slides serial A->B through true parallel A||B to B->A), unified contextual [SWAP] & [+ ADD] stage splicer, [BYP], and [RM].
-          - 4-Format DSP Patch Importer: paste raw code/JSON, copy-paste local file paths or file:// URIs (Explorer / Finder / Nautilus Ctrl+C -> [PASTE]), or drag-and-drop .pd / .maxpat / .gendsp / .scd / .csd / .orc / .aethel files directly into playable FLOW stages & dials — automatically saving a copy into your user formulas/imports/ folder!
-          - Bundled Formelsammlung inside both FORMEL ZIPs: 106+ open .aethel formulas, FORMEL_DSL.md, AGENTS.md, and 6 starter Pd/Max/SC/Csound import patches.
+          - 5-Format DSP Patch Importer: Faust (.dsp), Pure Data (.pd), Max/MSP & gen~ (.maxpat / .gendsp), SuperCollider (.scd), and Csound (.csd / .orc). Supports Faust block-diagram algebra (:, ,, <:, :>, ~, par/sum/seq, with { ... }, stdfaust.lib) with auto-mapped hslider/vslider/nentry controls, plus raw code/JSON paste, file-path/URI copy-paste, and drag-and-drop (auto-saves a copy into formulas/imports/).
+          - Bundled Formelsammlung inside both FORMEL ZIPs: 106+ open .aethel formulas, FORMEL_DSL.md, AGENTS.md, and 8 starter Faust/Pd/Max/SC/Csound import patches.
 
           ALSO INCLUDED (9 Free Plugins Total):
           Aethel FORMEL, Aethel FORMEL FX, Aethel PREP, Aethel TRANSIENT, Aethel METER, Aethel GLASS FM, Aethel KARPLUS, Aethel Liquid ODE, and Aethel RESONANZ." \
