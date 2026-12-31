@@ -47,7 +47,7 @@ kind=synth
 os=2
 aux1=0.005
 aux2=0.58
-out=+0.5
+out=-3.0
 formula=pe = exp(-t*sweep[15..160=68]); f0 = tune[32..85=46]; ph = f0*t + (pitch[1..8=3.8]*f0/sweep)*(1 - pe); click = exp(-t*420)*snap[0..1=0.35]*noise(); body = sin(tau*ph)*exp(-t*decay[1.2..14=3.2]); out = adaa_tanh(drive[0.8..6=1.9]*(body + click))
 notes=1980 Roland TR-808 bridged-T bass drum: exact analytic integrated pitch-sweep sine with click and tube warmth.
 ---
@@ -107,7 +107,7 @@ kind=synth
 os=2
 aux1=0.08
 aux2=0.68
-out=-6.0
+out=-10.5
 formula=c = adaa_tanh(chaos[1..9=3.8]*prev + sin(w*ratio[0.5..4=1.5] + ch*0.18)); out = bp(c + 0.35*saw(phase), cutoff[140..10000=1600]*(0.35+env), res[0.8..8=2.8])*env
 notes=Chaotic nonlinear feedback map creating evolving industrial overtones and dark Berlin drone textures.
 ---

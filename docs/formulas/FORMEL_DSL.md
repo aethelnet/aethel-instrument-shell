@@ -68,7 +68,7 @@
 | `hyst(x, drive, sat, width)` / `tape_hyst(...)` | 1 state | **Chowdhury DAFx 2019 Jiles-Atherton magnetic tape hysteresis RK2 ODE** (real B-H coercivity & saturation) |
 | `comp_gr(x, thresh_db, ratio, atk_ms, rel_ms, knee_db)` / `comp(...)` | 1 state | **JAES 2012 (Giannoulis/Massberg/Reiss) dB-domain soft-knee gain computer** with zero-drift stereo-linking (`0.0000 dB` L/R shift) |
 | `pitch(x, semis, win_ms)` / `pitchshift(...)` | 1 state + 1 delay | **Eventide H3000-style pitch-synchronous dual-window Hann pitchshifter** (`semis` `-24..+24`, zero-crossing period lock) |
-| `fdn4(x, rt60, damp_hz, mod, diff)` / `tank(...)` | 2 states + 5 delays | **4×4 orthogonal Hadamard modulated Jot FDN reverb tank** with calibrated RT60 decay & true L/R stereo tail decorrelation |
+| `fdn4(x, size, rt60, damp_hz, mod)` / `tank(...)` | 2 states + 5 delays | **4×4 orthogonal Hadamard modulated Jot FDN reverb tank** with calibrated RT60 decay & true L/R stereo tail decorrelation |
 | `lp(x, fc, q)` / `hp` / `bp` / `notch` | 1 state | Unconditionally stable ZDF/TPT State-Variable Filter |
 | `ap(x, fc)` | 1 state | 1st-order phase-shifting allpass (phasers / dispersion) |
 | `peak(x, fc, q, gain_db)` / `eq(...)` | 1 state | RBJ Peaking Bell EQ biquad (`-24..+24 dB`) |

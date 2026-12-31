@@ -3023,8 +3023,8 @@ struct FaustLowerer {
                                       : reg.bind("rt60", 2.6, 0.3, 8.0);
             const std::string dmp = reg.bind("damp", 4800, 600, 14000);
             const std::string wet = reg.bind("mix", 0.42, 0.0, 1.0);
-            const std::string wl  = "mix(" + l_in + ", fdn4(" + l_in + ", " + rt + ", " + dmp + ", 0.35, 0.65), " + wet + ")";
-            const std::string wr  = "mix(" + r_in + ", fdn4(" + r_in + ", " + rt + ", " + dmp + ", 0.35, 0.65), " + wet + ")";
+            const std::string wl  = "mix(" + l_in + ", fdn4(" + l_in + ", 1.15, " + rt + ", " + dmp + ", 0.55), " + wet + ")";
+            const std::string wr  = "mix(" + r_in + ", fdn4(" + r_in + ", 1.15, " + rt + ", " + dmp + ", 0.55), " + wet + ")";
             if (in_wires.size() >= 2 || fl != "re.mono_freeverb") return {wl, wr};
             return {wl};
         }

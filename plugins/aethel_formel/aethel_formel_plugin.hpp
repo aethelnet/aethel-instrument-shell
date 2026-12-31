@@ -403,7 +403,7 @@ struct AethelFormelPlug {
             {"QUICK", "18DB TB-303 DIODE",      "INSERT FX", "diode(x, fc[100..12000=1200], res[0.1..0.92=0.68])"},
             {"QUICK", "KORG35 MS-20 SALLEN",    "INSERT FX", "sallen_key(x, fc[100..12000=1400], res[0.1..1.90=1.35])"},
             {"QUICK", "JAES DB STEREO COMP",    "INSERT FX", "x*comp_gr(x, thr[-36..-2=-18], rat[1.5..12=4], 5, 80, 4)"},
-            {"QUICK", "4X4 HADAMARD FDN HALL",  "INSERT FX", "mix(x, fdn4(x, rt60[0.4..7=2.6], 4800, 0.35, 0.65), wet[0..1=0.35])"},
+            {"QUICK", "4X4 HADAMARD FDN HALL",  "INSERT FX", "mix(x, fdn4(x, 1.15, rt60[0.4..8=2.6], 4800, 0.55), wet[0..1=0.35])"},
             {"QUICK", "EVENTIDE MICRO-PITCH",   "INSERT FX", "mix(x, pitch(x, semi[-12..12=0.14], 34), wet[0..1=0.45])"},
             {"QUICK", "SVF BANDPASS RESONATOR", "INSERT FX", "bp(x, fc[160..9000=1400], q[0.6..8=2.2])"},
             {"QUICK", "SVF HIGHPASS CLEANER",   "INSERT FX", "hp(x, hpf[30..2400=140], 0.7)"},

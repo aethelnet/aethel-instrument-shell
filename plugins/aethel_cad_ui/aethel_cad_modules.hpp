@@ -907,7 +907,7 @@ public:
             std::string rep;
             if (key == "fdn4") {
                 if (!keep_rest.empty()) x_in = "(" + x_in + ") + 0*(" + keep_rest + ")";
-                rep = "fdn4(" + x_in + ", 2.6, 4800, 0.35, 0.65)";
+                rep = "fdn4(" + x_in + ", 1.15, 2.6, 4800, 0.55)";
             } else if (key == "pitch") {
                 if (!keep_rest.empty()) x_in = "(" + x_in + ") + 0*(" + keep_rest + ")";
                 rep = "pitch(" + x_in + ", 0.14, 34)";
@@ -2141,7 +2141,7 @@ private:
                 out_label = "ALLPASS DIFFUSER";
             } else if (fc.fn == "apf") {
                 if (!keep_all.empty()) x_in = "(" + x_in + ") + 0*(" + keep_all + ")";
-                rep = "fdn4(" + x_in + ", 2.6, 4800, 0.35, 0.65)";
+                rep = "fdn4(" + x_in + ", 1.15, 2.6, 4800, 0.55)";
                 out_label = "4X4 HADAMARD FDN";
             } else if (fc.fn == "fdn4" || fc.fn == "tank") {
                 if (!keep_all.empty()) x_in = "(" + x_in + ") + 0*(" + keep_all + ")";
@@ -2262,7 +2262,8 @@ private:
                         }
                         if (fn == "fdn4" || fn == "tank") {
                             if (arg == 0) return "IN";
-                            if (arg == 1) return "RT60";
+                            if (arg == 1) return "SIZE";
+                            if (arg == 2) return "RT60";
                             return "DAMP";
                         }
                         if (fn == "pitch" || fn == "pitchshift") {

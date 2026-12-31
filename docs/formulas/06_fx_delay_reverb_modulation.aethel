@@ -47,7 +47,7 @@ kind=fx
 os=1
 aux1=0.0
 aux2=0.36
-out=0.0
+out=-6.5
 formula=pre = delay(hp(x, 140, 0.7), pre_ms[1..60=12]); dif = apf(apf(apf(pre, 3.1, 0.72), 6.7, 0.70), 11.3, 0.66); out = fdn4(dif, size[0.35..1.8=0.82], rt60[0.3..10=2.4], damp[2000..16000=9200], mod[0..2=0.55])
 notes=EMT-140 / Dattorro bright studio plate: dense 3-stage input diffusion into crisp high-density Hadamard modulated tank.
 ---
@@ -137,6 +137,6 @@ kind=fx
 os=2
 aux1=0.0
 aux2=0.55
-out=0.0
+out=-5.5
 formula=car = sin(tau*rm_hz[15..2400=140]*t + ch*0.7); r = lerp(x, x*car, ring[0..1=0.45]); ms = clamp(1000/max(tune[35..800=110], 25), 1.2, 40); out = comb(r, ms, fb[0..0.985=0.88], tone[600..12000=4800])
 notes=Quadrature ring modulator feeding a tuned sympathetic comb resonator for metallic drones and alien percussion.

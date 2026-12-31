@@ -67,7 +67,7 @@ kind=synth
 os=2
 aux1=0.01
 aux2=0.38
-out=+1.0
+out=+6.0
 formula=o = 0.55*saw(phase) + 0.45*pulse(phase, pw[0.15..0.85=0.5]) + sub[0..1.2=0.75]*sqr(phase*0.5) + sub2[0..0.8=0.25]*sine(phase*0.5); fc = cutoff[60..8000=680]*(0.3 + envamt[0..6=2.4]*env*env); out = lp(lp(adaa_tanh(1.6*o), fc, res[0.6..6=1.5]), fc, 0.8)*env
 notes=1982 Roland SH-101: ultra-solid mono/poly sub-bass combining saw, pulse and dual sub-octave fundamentals.
 ---

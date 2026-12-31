@@ -77,7 +77,7 @@ kind=fx
 os=4
 aux1=0.0
 aux2=1.0
-out=0.0
+out=-6.5
 formula=g = drive[0.5..16=3.8]; a = x*g + asym[-0.6..0.6=0.18]*x*x; out = hp(lp(adaa_tanh(a)/tanh(max(g,0.5)), tone[1200..18000=10500], 0.7), 22, 0.7)
 notes=Asymmetric 12AX7 triode stage generating warm even 2nd harmonics with automatic gain compensation.
 ---
@@ -117,6 +117,6 @@ kind=fx
 os=4
 aux1=0.0
 aux2=0.70
-out=0.0
+out=+4.5
 formula=h2 = 2*x*x - 1; h3 = 4*x*x*x - 3*x; h4 = 8*x*x*x*x - 8*x*x + 1; ex = even[0..1=0.28]*hp(h2, 180, 0.7) + odd[0..1=0.35]*h3 + air[0..1=0.22]*hp(h4, 2200, 0.7); out = adaa_tanh(x + ex)
 notes=Orthogonal Chebyshev polynomial waveshaper injecting surgical 2nd, 3rd and 4th harmonics without intermodulation mud.
