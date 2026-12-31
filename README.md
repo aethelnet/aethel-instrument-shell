@@ -1,26 +1,26 @@
-# Aethel FORMEL & Aethel Instrument Shell (v1.3.4)
+# Aethel FORMEL v2.0 & Aethel Instrument Shell
 
-**Real-time mathematical DSP synth & FX (`X01 · Aethel FORMEL`), 4-format DSP patch importer, and 12-plugin Berlin C++20 audio suite by [Aethel Audio](https://audio.aethelburg.network/).**
+**Open canonical textbook DSP engine (`X01 · Aethel FORMEL`, 115 embedded formulas), verified DSP metrology report, 5-format patch importer (incl. Faust `.dsp`), and 12-plugin Berlin C++20 audio suite by [Aethel Audio](https://audio.aethelburg.network/).**
 
 ![X01 Aethel FORMEL — Modular Signal-Flow Rack with 3-State Spatial Parallel Routing](docs/screenshots/aethel_formel_flow_v3.png)
 
-> **Download Free (`plugin-v1.3.4`, Zero DRM, Zero Login):**
-> [Aethel FORMEL & Free Suite (`VST3 / CLAP / LV2`)](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [60s Showcase Video](https://youtu.be/BTtBfFY83G8) · [Web Hub & Browser Sandboxes](https://audio.aethelburg.network/) · [FORMEL Release Sheet](https://feed.aethelburg.network/l/122c54cd6427)
+> **Download Free (Zero DRM, Zero Login, Win / Linux / macOS Universal):**
+> [Latest GitHub Releases (`VST3 / CLAP / LV2 / AU`)](https://github.com/aethelnet/aethel-instrument-shell/releases) · [**Verified DSP Metrology Report (115 Formulas)**](docs/FORMEL_METROLOGY_REPORT.md) · [Web Hub & Browser WASM Studio](https://audio.aethelburg.network/) · [60s Showcase Video](https://youtu.be/BTtBfFY83G8)
 
 ---
 
-## #1 · X01 Aethel FORMEL & Aethel FORMEL FX (100% Free)
+## #1 · X01 Aethel FORMEL & Aethel FORMEL FX v2.0 (100% Free)
 
-Write a DSP equation, swap stages visually, or paste an existing **Pure Data**, **Max/MSP (`gen~`)**, **SuperCollider**, or **Csound** patch and immediately play it inside your DAW with calibrated dials, 2× SSAA visual metering, and hardware-safe ADAA + polyphase oversampling.
+115 verified textbook/paper DSP formulas embedded straight into one tiny zero-DRM C++20 binary (Zavalishin ZDF Moog/TB-303/MS-20 filters, Chowdhury Jiles-Atherton magnetic tape hysteresis, JAES 2012 stereo-linked dynamics, 4×4 orthogonal Hadamard FDN reverbs, Eventide-style pitch-synchronous micro-pitch, 8× polyphase ADAA clipping/folding). Inspect or tweak any equation live, swap blocks visually in the `FLOW` rack, or paste **Pure Data**, **Max/MSP (`gen~`)**, **Faust (`.dsp`)**, **SuperCollider**, or **Csound** patches.
 
-- **Two Plugins Included:** `Aethel FORMEL` (8-voice polyphonic synth) & `Aethel FORMEL FX` (stereo audio effect with DAW tempo/beat sync).
-- **Modular `FLOW` Rack:** Automatically parses multi-stage equations into a clean signal-flow diagram (`IN → OSC → FLT → NL → DLY → BUS`).
+- **Two Plugins Included:** `Aethel FORMEL` (8-voice polyphonic synth, **56 embedded formulas**) & `Aethel FORMEL FX` (stereo audio effect with DAW tempo/beat sync, **59 embedded formulas**).
+- **Verified Laboratory Metrology ([FORMEL_METROLOGY_REPORT.md](docs/FORMEL_METROLOGY_REPORT.md)):** Measured deterministically at `48 kHz / 128 samples` — Moog/TB-303/MS-20 slopes (`-24.2 / -18.9 / -12.0 dB/oct`), Jiles-Atherton B-H hysteresis loop area (`0.4297` vs `0.0000` for static `tanh`), JAES 4:1 compressor tracking (`0.010 dB` max error, `0.0000 dB` L/R stereo drift), `+49.1 dB` 8× ADAA wavefolder aliasing reduction, Hadamard FDN `RT60 = 2.30 s` (`|r_LR| = 0.0019`), `+0.10 cents` pitch-sync accuracy, and `46.4 µs` median CPU across all 115 formulas (`1.74%` of 1 core).
+- **Modular `FLOW` Rack:** Automatically parses multi-stage equations into a clean signal-flow diagram (`IN → OSC → FLT → NL → DLY → BUS`), including all v2.0 canonical blocks (`18DB DIODE`, `MS-20 SALLEN`, `TAPE HYST`, `JAES DB COMP`, `HADAMARD FDN`, `PITCH SHIFT`).
   - **3-State Spatial Routing (`<` / `>`):** Move any processing stage left or right — first click splits serial `A → B` into **true parallel `A ∥ B`** (`SUM`), second click slides past to `B → A`.
-  - **Unified Contextual `[SWAP]` & `[+ ADD]`:** Swap any oscillator, filter, waveshaper, or delay in place or splice stages directly from the built-in formula library while keeping dials mapped.
+  - **Unified Contextual `[SWAP]` & `[+ ADD]`:** Swap any oscillator, ZDF filter, tape/ADAA shaper, or delay/FDN/pitch block in place or splice stages directly from the embedded formula library while keeping dials mapped.
   - **Per-Stage `[BYP]` & `[RM]`:** Instant bypass A/B and clean stage removal without touching code.
-- **4-Format DSP Patch Importer (`[PASTE]` / `Ctrl+V` / Drag & Drop):** Paste raw `.pd`, `.maxpat`/`.gendsp` (or Max `Ctrl+C` clipboard JSON up to 512 KB), `.scd`, or `.csd`/`.orc` code, OR simply copy a patch file in Explorer/Finder/Files (`Ctrl+C` / `Cmd+C`) and click `[PASTE]`, paste a file path / `file://` URI, or drag-and-drop the file onto the plugin window. FORMEL transpiles it into playable `FLOW` stages & dials **and automatically saves a copy into your user `formulas/imports/` folder** so it stays in the preset dropdown. *(Complex custom externals, message-rate sequencers, or arbitrary host GUIs are simplified or skipped.)*
-- **Anti-Aliasing & Safety:** First-order ADAA (`adaa_tanh`, `adaa_clip`, `adaa_fold`), 1×/2×/4×/8× polyphase halfband oversampling, DC blocking, NaN/Inf guard, and lock-free bytecode swapping on the audio thread.
-- **Open Formelsammlung (106+ Formulas Bundled):** Every `Aethel FORMEL` ZIP includes 9 open `.aethel` packs, 6 sample Pd/Max/SC/Csound patches, the full language reference ([FORMEL_DSL.md](docs/formulas/FORMEL_DSL.md)), and an LLM prompt spec ([AGENTS.md](docs/formulas/AGENTS.md)).
+- **5-Format DSP Patch Importer (`[PASTE]` / `Ctrl+V` / Drag & Drop):** Paste raw `.pd`, `.maxpat`/`.gendsp` (or Max `Ctrl+C` clipboard JSON up to 512 KB), **Faust `.dsp`**, `.scd`, or `.csd`/`.orc` code, OR copy/drag a patch file directly onto the plugin window. FORMEL transpiles it into playable `FLOW` stages & dials (mapping `ve.diodeladder`, `ve.korg35LPF`, `re.zita_rev1`, and `co.compressor_stereo` straight to FORMEL's native canonical primitives!) and saves a copy into `formulas/imports/`.
+- **Zero-Setup Embedded Formelsammlung (115 Formulas Built-In):** All 115 canonical synth & FX formulas are compiled straight into every binary and browser WASM build out-of-the-box — plus the open `.aethel` packs, DSL reference ([FORMEL_DSL.md](docs/formulas/FORMEL_DSL.md)), and LLM spec ([AGENTS.md](docs/formulas/AGENTS.md)) live in `docs/formulas/`.
 
 ### Installing the Bundled `Formelsammlung/` Packs
 Copy the `Formelsammlung/` folder from the ZIP into your OS formulas directory and click `[SCAN]` inside the plugin:

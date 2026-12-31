@@ -1597,7 +1597,7 @@ inline VmResult execute_vm(const CompiledFormula &prog, VmState &st, const VmInp
                 // 4-Pole 24dB/oct Saturating ZDF/TPT Transistor Ladder (Moog / TB-303, Padé-accelerated!)
                 const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
                 const double res_in = std::clamp(pop(), 0.0, 4.0);
-                const double fc = std::clamp(pop(), 15.0, std::max(40.0, in.sr * 0.44));
+                const double fc = std::clamp(pop(), 15.0, std::min(20000.0, std::max(40.0, in.sr * 0.42)));
                 const double x_in = std::clamp(pop(), -8.0, 8.0);
                 const double g = fast_tan_w(kPi * fc / in.sr);
                 const double G = g / (1.0 + g);
@@ -1612,7 +1612,7 @@ inline VmResult execute_vm(const CompiledFormula &prog, VmState &st, const VmInp
                 auto pole = [&](double inp, double &state) noexcept -> double {
                     const double v = (inp - state) * G;
                     const double y = v + state;
-                    state = y + v;
+                    state = std::clamp(y + v, -3.5, 3.5);
                     if (std::abs(state) < 1e-24) state = 0.0;
                     return 1.85 * fast_tanh_rat(y * (1.0 / 1.85));
                 };
@@ -1628,7 +1628,7 @@ inline VmResult execute_vm(const CompiledFormula &prog, VmState &st, const VmInp
                 // Continuous transfer: (s^2 + (2 - k)*s + 1) * Y2 = X; exact 0 dB DC gain, self-osc at k -> 2.0
                 const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
                 const double res_in = std::clamp(pop(), 0.0, 2.2);
-                const double fc = std::clamp(pop(), 15.0, std::max(40.0, in.sr * 0.44));
+                const double fc = std::clamp(pop(), 15.0, std::min(20000.0, std::max(40.0, in.sr * 0.42)));
                 const double x_in = std::clamp(pop(), -8.0, 8.0);
                 const double g = fast_tan_w(kPi * fc / in.sr);
                 const double G = g / (1.0 + g);
@@ -1659,7 +1659,7 @@ inline VmResult execute_vm(const CompiledFormula &prog, VmState &st, const VmInp
                 // Exact bidirectional KCL coupling (w_180 = 1.2681, k_crit = 9.9685, -18.9 dB/oct slope, 0 dB DC)!
                 const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
                 const double res_in = std::clamp(pop(), 0.0, 1.02);
-                const double fc = std::clamp(pop(), 15.0, std::max(40.0, in.sr * 0.42));
+                const double fc = std::clamp(pop(), 15.0, std::min(20000.0, std::max(40.0, in.sr * 0.42)));
                 const double x_in = std::clamp(pop(), -8.0, 8.0);
                 // Scale cutoff by 1 / w_180 (1 / 1.2681) so resonant peak lands dead-on fc!
                 const double g = fast_tan_w(kPi * fc / in.sr) * (1.0 / 1.2681);

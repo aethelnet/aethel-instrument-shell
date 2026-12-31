@@ -7,9 +7,9 @@
 cat=05 DYN
 name=BERLIN TAPE HYSTERESIS
 kind=fx
-os=2
-formula=d = x*drive[0.5..14=3.4] + bias[-0.5..0.5=0.08] + fb[0..0.45=0.18]*z1(x); out = lp(adaa_tanh(d)/tanh(max(drive,0.5)), tone[1200..18000=8500], 0.72)
-notes=1-sample hysteresis feedback into ADAA tanh tape saturation and head bump roll-off.
+os=4
+formula=mag = hyst(x + bias[-0.25..0.25=0.04], drive[0.5..8=2.8], sat[0.1..1=0.68], width[0.05..1=0.52]); out = lp(dc(mag), tone[2000..18000=11500], 0.72)
+notes=Jiles-Atherton RK2 magnetic tape hysteresis ODE with DC bias asymmetry and head roll-off.
 ---
 cat=06 SPACE
 name=DIODE RING MODULATOR

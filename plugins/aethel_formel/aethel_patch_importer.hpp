@@ -112,8 +112,9 @@ inline std::string sanitize_ident(const std::string &raw, const char *fallback =
         "note", "prev", "sr", "pi", "tau", "bpm", "beat", "out", "out_l", "out_r",
         "sin", "cos", "tan", "tanh", "exp", "log", "sqrt", "abs", "min", "max", "mod",
         "saw", "tri", "sine", "sqr", "pulse", "noise", "rand", "lp", "hp", "bp", "notch",
-        "ap", "peak", "eq", "delay", "comb", "apf", "ladder", "moog", "ph", "phasor",
-        "sah", "latch", "dc", "slew", "crush", "envf", "fold", "clip", "clamp", "mix", "lerp"
+        "ap", "peak", "eq", "delay", "comb", "apf", "ladder", "moog", "diode", "tb303",
+        "sallen_key", "korg35", "ms20", "hyst", "tape_hyst", "comp_gr", "fdn4", "pitchshift",
+        "ph", "phasor", "sah", "latch", "dc", "slew", "crush", "envf", "fold", "clip", "clamp", "mix", "lerp"
     };
     if (kReserved.count(o)) o += "_p";
     if (o.size() > 14) o.resize(14);
@@ -276,9 +277,9 @@ inline std::string infer_stage_role(const std::string &expr, bool is_bus) {
     if (is_bus) return "bus";
     const std::string r = to_lower(expr);
     auto has = [&](const char *sub) { return r.find(sub) != std::string::npos; };
-    if (has("ladder(") || has("lp(") || has("hp(") || has("bp(") || has("notch(") || has("peak(")) return "filter";
-    if (has("comb(") || has("delay(") || has("apf(")) return "time";
-    if (has("adaa_") || has("tanh(") || has("fold(") || has("clip(") || has("crush(") || has("slew(")) return "shaper";
+    if (has("ladder(") || has("diode(") || has("sallen_key(") || has("lp(") || has("hp(") || has("bp(") || has("notch(") || has("peak(")) return "filter";
+    if (has("comb(") || has("delay(") || has("apf(") || has("fdn4(") || has("pitch(")) return "time";
+    if (has("adaa_") || has("hyst(") || has("comp_gr(") || has("tanh(") || has("fold(") || has("clip(") || has("crush(") || has("slew(")) return "shaper";
     if (has("saw(") || has("pulse(") || has("tri(") || has("sin(") || has("noise")) return "source";
     return "mod";
 }
@@ -2045,13 +2046,16 @@ struct FaustLowerer {
         const std::string low = to_lower(s);
         const char *pfx = hint_pfx;
         if (!pfx) {
-            if (low.find("ladder(") != std::string::npos || low.find("lp(") != std::string::npos ||
+            if (low.find("ladder(") != std::string::npos || low.find("diode(") != std::string::npos ||
+                low.find("sallen_key(") != std::string::npos || low.find("lp(") != std::string::npos ||
                 low.find("hp(") != std::string::npos || low.find("bp(") != std::string::npos ||
                 low.find("notch(") != std::string::npos || low.find("peak(") != std::string::npos ||
                 low.find("shelf_") != std::string::npos) pfx = "flt";
             else if (low.find("comb(") != std::string::npos || low.find("delay(") != std::string::npos ||
-                     low.find("apf(") != std::string::npos) pfx = "dly";
-            else if (low.find("adaa_") != std::string::npos || low.find("clip(") != std::string::npos ||
+                     low.find("apf(") != std::string::npos || low.find("fdn4(") != std::string::npos ||
+                     low.find("pitch(") != std::string::npos) pfx = "dly";
+            else if (low.find("adaa_") != std::string::npos || low.find("hyst(") != std::string::npos ||
+                     low.find("comp_gr(") != std::string::npos || low.find("clip(") != std::string::npos ||
                      low.find("crush(") != std::string::npos || low.find("fold(") != std::string::npos) pfx = "sat";
             else if (low.find("saw(") != std::string::npos || low.find("pulse(") != std::string::npos ||
                      low.find("tri(") != std::string::npos || low.find("sin(tau*ph(") != std::string::npos ||
@@ -2947,8 +2951,17 @@ struct FaustLowerer {
             const std::string fc  = arg_eval(1, "1400");
             return {"ladder(" + xin() + ", " + fc + ", clamp((" + res + ")*3.6, 0, 3.8))"};
         }
-        if (fl == "ve.moogladder" || fl == "ve.mooghalfladder" || fl == "ve.diodeladder" ||
-            fl == "ve.korg35lpf" || fl == "ve.oberheimlpf") {
+        if (fl == "ve.diodeladder") {
+            const std::string nf = arg_eval(0, "0.4");
+            const std::string q  = arg_eval(1, "4.0");
+            return {"diode(" + xin() + ", 60 + clamp(" + nf + ", 0, 1)*11500, clamp((" + q + ")/17.0, 0, 0.94))"};
+        }
+        if (fl == "ve.korg35lpf") {
+            const std::string nf = arg_eval(0, "0.4");
+            const std::string q  = arg_eval(1, "2.5");
+            return {"sallen_key(" + xin() + ", 60 + clamp(" + nf + ", 0, 1)*11500, clamp((" + q + ")*0.22, 0, 1.92))"};
+        }
+        if (fl == "ve.moogladder" || fl == "ve.mooghalfladder" || fl == "ve.oberheimlpf") {
             const std::string nf = arg_eval(0, "0.4");
             const std::string q  = arg_eval(1, "1.2");
             return {"ladder(" + xin() + ", 60 + clamp(" + nf + ", 0, 1)*11500, clamp(" + q + ", 0.1, 3.8))"};
@@ -3005,20 +3018,22 @@ struct FaustLowerer {
             fl == "dm.jpverb_demo" || fl == "dm.springreverb_demo") {
             const std::string l_in = in_wires.size() > 0 ? in_wires[0] : (detected_fx = true, std::string("x"));
             const std::string r_in = in_wires.size() > 1 ? in_wires[1] : l_in;
-            const std::string fb  = (fl == "re.mono_freeverb" && raw_args.size() >= 1) ? arg_eval(0, "0.78") : reg.bind("decay", 0.78, 0.15, 0.93);
-            const std::string dmp = reg.bind("damp", 4200, 600, 11000);
-            const std::string wet = reg.bind("mix", 0.45, 0.0, 1.0);
-            const std::string wl  = "mix(" + l_in + ", apf(comb(" + l_in + ", 47.3, clamp(" + fb + ", 0.1, 0.93), " + dmp + "), 19.1, 0.62), " + wet + ")";
-            const std::string wr  = "mix(" + r_in + ", apf(comb(" + r_in + ", 53.7, clamp(" + fb + ", 0.1, 0.93), " + dmp + "), 23.3, 0.62), " + wet + ")";
+            const std::string rt  = (fl == "re.mono_freeverb" && raw_args.size() >= 1)
+                                      ? ("0.4 + clamp(" + arg_eval(0, "0.78") + ", 0, 1)*5.0")
+                                      : reg.bind("rt60", 2.6, 0.3, 8.0);
+            const std::string dmp = reg.bind("damp", 4800, 600, 14000);
+            const std::string wet = reg.bind("mix", 0.42, 0.0, 1.0);
+            const std::string wl  = "mix(" + l_in + ", fdn4(" + l_in + ", " + rt + ", " + dmp + ", 0.35, 0.65), " + wet + ")";
+            const std::string wr  = "mix(" + r_in + ", fdn4(" + r_in + ", " + rt + ", " + dmp + ", 0.35, 0.65), " + wet + ")";
             if (in_wires.size() >= 2 || fl != "re.mono_freeverb") return {wl, wr};
             return {wl};
         }
         if (fl == "dm.compressor_demo" || fl == "dm.gate_demo" || fl == "co.compressor_mono" || fl == "co.compressor_stereo") {
             const std::string l_in = in_wires.size() > 0 ? in_wires[0] : (detected_fx = true, std::string("x"));
-            const std::string thr  = reg.bind("thresh", 0.25, 0.05, 0.9);
-            const std::string amt  = reg.bind("ratio", 3.5, 1.0, 10.0);
-            const std::string mkp  = reg.bind("makeup", 1.4, 0.5, 3.0);
-            return {"((" + l_in + " / (1 + max(0, envf(" + l_in + ", 8, 90) - " + thr + ") * " + amt + ")) * " + mkp + ")"};
+            const std::string thr  = reg.bind("thresh", -18.0, -40.0, 0.0);
+            const std::string rat  = reg.bind("ratio", 4.0, 1.0, 16.0);
+            const std::string mkp  = reg.bind("makeup", 2.0, -6.0, 18.0);
+            return {"((" + l_in + ") * comp_gr(" + l_in + ", " + thr + ", " + rat + ", 6, 85, 4) * db(" + mkp + "))"};
         }
         if (fl == "dm.crybaby_demo" || fl == "ve.crybaby") {
             const std::string wah = (fl == "ve.crybaby" && raw_args.size() >= 1) ? arg_eval(0, "0.5") : reg.bind("wah", 0.5, 0.0, 1.0);

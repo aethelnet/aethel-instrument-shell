@@ -1,6 +1,6 @@
-# X01 · Aethel FORMEL — Mathematical DSP Language Reference (v1.1)
+# X01 · Aethel FORMEL — Mathematical DSP Language Reference (v2.0)
 
-`X01 Aethel FORMEL` (8-Voice Poly Synth) and `X01 Aethel FORMEL FX` (Stereo Processor) compile plain mathematical equations into a zero-allocation, lock-free real-time bytecode VM running at **1× / 2× / 4× / 8× polyphase oversampling** with **1st-order ADAA** and a **6-layer studio monitor safety shield**.
+`X01 Aethel FORMEL` (8-Voice Poly Synth) and `X01 Aethel FORMEL FX` (Stereo Processor) compile plain mathematical equations into a zero-allocation, lock-free real-time bytecode VM running at **1× / 2× / 4× / 8× polyphase oversampling** with **1st-order ADAA**, **115 embedded canonical textbook formulas**, and a **6-layer studio monitor safety shield**.
 
 ---
 
@@ -53,16 +53,22 @@
 
 ---
 
-## 4. Stateful DSP Primitives (24 State Slots + 8 Delay Slots)
+## 4. Stateful DSP Primitives (32 State Slots + 16 Delay Slots)
 
 | Function | Slots | Description |
 | :--- | :---: | :--- |
 | `ph(hz)` / `phasor(hz)` | 1 state | **Phase-continuous `[0,1)` accumulator** — use for modulated FM, LFO rate sweeps, detuned Reese swarms, 808 pitch drops! |
-| `adaa_tanh(x)` | 1 state | 1st-order Anti-Derivative Anti-Aliased `tanh` tube/tape saturator |
-| `adaa_fold(x)` | 1 state | 1st-order ADAA West-Coast triangle wavefolder |
+| `adaa_tanh(x)` | 1 state | 1st-order Anti-Derivative Anti-Aliased `tanh` tube/tape saturator (`+34.7 dB` aliasing reduction @ 8×) |
+| `adaa_fold(x)` | 1 state | 1st-order ADAA West-Coast triangle wavefolder (`+49.1 dB` aliasing reduction @ 8×) |
 | `adaa_clip(x)` | 1 state | 1st-order ADAA hard clipper |
 | `adaa_atan(x)` | 1 state | 1st-order ADAA warm arctan saturator |
-| `ladder(x, fc, res)` / `moog(...)` | 1 state | **4-pole 24 dB/oct saturating TPT transistor ladder** with bass-compensated resonance (`res` `0..4.0`) |
+| `ladder(x, fc, res)` / `moog(...)` | 1 state | **Moog 4-pole 24 dB/oct saturating TPT transistor ladder** with bass-compensated resonance (`res` `0..4.0`) |
+| `diode(x, fc, res)` / `tb303(...)` | 1 state | **Roland TB-303 18 dB/oct 0.5-coupled ZDF diode ladder** (Zavalishin §5.8 exact KCL coupling, `res` `0..0.98`) |
+| `sallen_key(x, fc, res)` / `korg35(...)` / `ms20(...)` | 1 state | **Korg35 / MS-20 12 dB/oct ZDF Sallen-Key LPF** with asymmetric silicon diode clipping in resonance path (`res` `0..2.0`) |
+| `hyst(x, drive, sat, width)` / `tape_hyst(...)` | 1 state | **Chowdhury DAFx 2019 Jiles-Atherton magnetic tape hysteresis RK2 ODE** (real B-H coercivity & saturation) |
+| `comp_gr(x, thresh_db, ratio, atk_ms, rel_ms, knee_db)` / `comp(...)` | 1 state | **JAES 2012 (Giannoulis/Massberg/Reiss) dB-domain soft-knee gain computer** with zero-drift stereo-linking (`0.0000 dB` L/R shift) |
+| `pitch(x, semis, win_ms)` / `pitchshift(...)` | 1 state + 1 delay | **Eventide H3000-style pitch-synchronous dual-window Hann pitchshifter** (`semis` `-24..+24`, zero-crossing period lock) |
+| `fdn4(x, rt60, damp_hz, mod, diff)` / `tank(...)` | 2 states + 5 delays | **4×4 orthogonal Hadamard modulated Jot FDN reverb tank** with calibrated RT60 decay & true L/R stereo tail decorrelation |
 | `lp(x, fc, q)` / `hp` / `bp` / `notch` | 1 state | Unconditionally stable ZDF/TPT State-Variable Filter |
 | `ap(x, fc)` | 1 state | 1st-order phase-shifting allpass (phasers / dispersion) |
 | `peak(x, fc, q, gain_db)` / `eq(...)` | 1 state | RBJ Peaking Bell EQ biquad (`-24..+24 dB`) |

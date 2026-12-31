@@ -650,9 +650,10 @@ public:
                 }
             }
 
-            // If this is a delay/comb feedback call, flag feedback arc cleanly
+            // If this is a delay/comb/FDN feedback call, flag feedback arc cleanly
             const std::string rl = to_lower(st.rhs);
-            if (rl.find("comb(") != std::string::npos || rl.find("apf(") != std::string::npos) {
+            if (rl.find("comb(") != std::string::npos || rl.find("apf(") != std::string::npos ||
+                rl.find("fdn4(") != std::string::npos || rl.find("tank(") != std::string::npos) {
                 mod.has_feedback = true;
                 g.has_global_feedback = true;
             }
@@ -805,16 +806,19 @@ public:
         }
         if (role == ModuleRole::Filter) {
             return {
-                {"ladder", "24DB TRANSISTOR LADDER"},
-                {"lp",     "SVF LOWPASS (12DB)"},
-                {"bp",     "SVF BANDPASS RESONATOR"},
-                {"hp",     "SVF HIGHPASS"},
-                {"notch",  "SVF NOTCH PHASER"}
+                {"ladder",     "24DB MOOG LADDER"},
+                {"diode",      "18DB TB-303 DIODE"},
+                {"sallen_key", "KORG35 MS-20 SALLEN"},
+                {"lp",         "SVF LOWPASS (12DB)"},
+                {"bp",         "SVF BANDPASS RESONATOR"},
+                {"hp",         "SVF HIGHPASS"},
+                {"notch",      "SVF NOTCH PHASER"}
             };
         }
         if (role == ModuleRole::Shaper) {
             return {
                 {"adaa_tanh", "ADAA TUBE SATURATION"},
+                {"hyst",      "JILES-ATHERTON TAPE"},
                 {"adaa_fold", "BUCHLA WAVEFOLDER"},
                 {"softclip",  "WARM CONSOLE SOFTCLIP"},
                 {"crush",     "LOFI BIT CRUSHER"},
@@ -825,17 +829,22 @@ public:
             return {
                 {"delay", "CLEAN DELAY LINE"},
                 {"comb",  "COMB RESONATOR (FB)"},
-                {"apf",   "ALLPASS DIFFUSER"}
+                {"apf",   "ALLPASS DIFFUSER"},
+                {"fdn4",  "4X4 HADAMARD FDN"},
+                {"pitch", "EVENTIDE MICRO-PITCH"}
             };
         }
         // Fallback / Bus / FX Insert quick primitives
         return {
-            {"adaa_tanh", "ADAA TUBE SATURATION"},
-            {"adaa_fold", "BUCHLA WAVEFOLDER"},
-            {"ladder",    "24DB TRANSISTOR LADDER"},
-            {"bp",        "SVF BANDPASS RESONATOR"},
-            {"comb",      "COMB RESONATOR (FB)"},
-            {"apf",       "ALLPASS DIFFUSER"}
+            {"adaa_tanh",  "ADAA TUBE SATURATION"},
+            {"hyst",       "JILES-ATHERTON TAPE"},
+            {"adaa_fold",  "BUCHLA WAVEFOLDER"},
+            {"ladder",     "24DB MOOG LADDER"},
+            {"diode",      "18DB TB-303 DIODE"},
+            {"sallen_key", "KORG35 MS-20 SALLEN"},
+            {"fdn4",       "4X4 HADAMARD FDN"},
+            {"pitch",      "EVENTIDE MICRO-PITCH"},
+            {"comb",       "COMB RESONATOR (FB)"}
         };
     }
 
@@ -858,12 +867,19 @@ public:
         FoundCall fc{};
         std::string new_rhs;
 
-        if (key == "ladder" || key == "lp" || key == "bp" || key == "hp" || key == "notch") {
-            if (!find_first_call(rhs, {"ladder", "moog", "lp", "bp", "hp", "notch"}, fc) || fc.args.size() < 2) return false;
-            const std::string q = (fc.args.size() >= 3) ? fc.args[2] : "1.2";
+        if (key == "ladder" || key == "diode" || key == "sallen_key" ||
+            key == "lp" || key == "bp" || key == "hp" || key == "notch") {
+            if (!find_first_call(rhs, {"ladder", "moog", "diode", "tb303", "sallen_key", "korg35", "ms20",
+                                       "lp", "bp", "hp", "notch"}, fc) || fc.args.size() < 2) return false;
+            std::string q = (fc.args.size() >= 3) ? fc.args[2] : "1.2";
+            if (key == "diode") {
+                if (fc.fn != "diode" && fc.fn != "tb303") q = "clamp((" + q + ")*0.28, 0, 0.94)";
+            } else if (key == "sallen_key") {
+                if (fc.fn != "sallen_key" && fc.fn != "korg35" && fc.fn != "ms20") q = "clamp((" + q + ")*0.55, 0, 1.92)";
+            }
             new_rhs = rhs.substr(0, fc.start) + key + "(" + fc.args[0] + ", " + fc.args[1] + ", " + q + ")" + rhs.substr(fc.end);
-        } else if (key == "adaa_tanh" || key == "adaa_fold" || key == "softclip" || key == "crush" || key == "slew") {
-            if (!find_first_call(rhs, {"adaa_tanh", "tanh", "adaa_fold", "fold", "softclip", "clip", "crush", "slew"}, fc) || fc.args.empty()) return false;
+        } else if (key == "adaa_tanh" || key == "hyst" || key == "adaa_fold" || key == "softclip" || key == "crush" || key == "slew") {
+            if (!find_first_call(rhs, {"adaa_tanh", "tanh", "hyst", "tape_hyst", "adaa_fold", "fold", "softclip", "clip", "crush", "slew"}, fc) || fc.args.empty()) return false;
             std::string x_in = fc.args[0];
             std::string keep;
             for (size_t a = 1; a < fc.args.size(); ++a) {
@@ -872,18 +888,30 @@ public:
             }
             if (!keep.empty()) x_in = "(" + x_in + ") + 0*(" + keep + ")";
             std::string rep;
-            if (key == "crush") rep = "crush(" + x_in + ", 5.5)";
+            if (key == "hyst") rep = "hyst(" + x_in + ", 2.6, 0.72, 0.45)";
+            else if (key == "crush") rep = "crush(" + x_in + ", 5.5)";
             else if (key == "slew") rep = "slew(" + x_in + ", 14)";
             else rep = key + "(" + x_in + ")";
             new_rhs = rhs.substr(0, fc.start) + rep + rhs.substr(fc.end);
-        } else if (key == "delay" || key == "comb" || key == "apf") {
-            if (!find_first_call(rhs, {"delay", "comb", "apf"}, fc) || fc.args.size() < 2) return false;
+        } else if (key == "delay" || key == "comb" || key == "apf" || key == "fdn4" || key == "pitch") {
+            if (!find_first_call(rhs, {"delay", "comb", "apf", "fdn4", "tank", "pitch", "pitchshift"}, fc) || fc.args.size() < 2) return false;
             std::string x_in = fc.args[0];
             const std::string ms = fc.args[1];
             const std::string fb = (fc.args.size() >= 3) ? fc.args[2] : "0.72";
             const std::string damp = (fc.args.size() >= 4) ? fc.args[3] : "4200";
+            std::string keep_rest;
+            for (size_t a = 1; a < fc.args.size(); ++a) {
+                const std::string d = extract_var_decls_from_rhs(fc.args[a], var_names);
+                if (!d.empty()) keep_rest += (keep_rest.empty() ? "" : " + ") + d;
+            }
             std::string rep;
-            if (key == "delay") {
+            if (key == "fdn4") {
+                if (!keep_rest.empty()) x_in = "(" + x_in + ") + 0*(" + keep_rest + ")";
+                rep = "fdn4(" + x_in + ", 2.6, 4800, 0.35, 0.65)";
+            } else if (key == "pitch") {
+                if (!keep_rest.empty()) x_in = "(" + x_in + ") + 0*(" + keep_rest + ")";
+                rep = "pitch(" + x_in + ", 0.14, 34)";
+            } else if (key == "delay") {
                 const std::string fk = (fc.args.size() >= 3) ? extract_var_decls_from_rhs(fb, var_names) : "";
                 if (!fk.empty()) x_in = "(" + x_in + ") + 0*(" + fk + ")";
                 rep = "delay(" + x_in + ", " + ms + ")";
@@ -1999,21 +2027,23 @@ private:
     static bool has_swappable_call(const std::string &rhs, ModuleRole role) {
         FoundCall fc{};
         if (role == ModuleRole::Filter) {
-            return find_first_call(rhs, {"ladder", "moog", "lp", "bp", "hp", "notch"}, fc);
+            return find_first_call(rhs, {"ladder", "moog", "diode", "tb303", "sallen_key", "korg35", "ms20",
+                                         "lp", "bp", "hp", "notch"}, fc);
         }
         if (role == ModuleRole::Shaper) {
-            return find_first_call(rhs, {"adaa_tanh", "tanh", "adaa_fold", "fold", "softclip", "clip", "crush", "slew"}, fc);
+            return find_first_call(rhs, {"adaa_tanh", "tanh", "hyst", "tape_hyst", "adaa_fold", "fold", "softclip", "clip", "crush", "slew"}, fc);
         }
         if (role == ModuleRole::TimeFx) {
-            return find_first_call(rhs, {"delay", "comb", "apf"}, fc);
+            return find_first_call(rhs, {"delay", "comb", "apf", "fdn4", "tank", "pitch", "pitchshift"}, fc);
         }
         if (role == ModuleRole::Source) {
             return find_first_call(rhs, {"adaa_fold", "saw", "pulse", "tri", "sin", "sine", "cos"}, fc);
         }
         if (role == ModuleRole::Bus) {
-            return find_first_call(rhs, {"ladder", "moog", "lp", "bp", "hp", "notch",
-                                         "adaa_tanh", "tanh", "adaa_fold", "fold", "softclip",
-                                         "delay", "comb", "apf"}, fc);
+            return find_first_call(rhs, {"ladder", "moog", "diode", "tb303", "sallen_key", "korg35", "ms20",
+                                         "lp", "bp", "hp", "notch",
+                                         "adaa_tanh", "tanh", "hyst", "tape_hyst", "adaa_fold", "fold", "softclip",
+                                         "delay", "comb", "apf", "fdn4", "tank", "pitch", "pitchshift"}, fc);
         }
         return false;
     }
@@ -2038,27 +2068,35 @@ private:
                                  std::string &out_rhs, std::string &out_label) {
         FoundCall fc{};
 
-        // 1. FILTER FAMILY: 24DB LADDER -> SVF LP -> SVF BP -> SVF HP -> SVF NOTCH -> 24DB LADDER
+        // 1. FILTER FAMILY: 24DB LADDER -> 18DB DIODE -> MS-20 SALLEN -> SVF LP -> SVF BP -> SVF HP -> SVF NOTCH -> 24DB LADDER
         if ((role == ModuleRole::Filter || role == ModuleRole::Bus) &&
-            find_first_call(rhs, {"ladder", "moog", "lp", "bp", "hp", "notch"}, fc) &&
+            find_first_call(rhs, {"ladder", "moog", "diode", "tb303", "sallen_key", "korg35", "ms20",
+                                  "lp", "bp", "hp", "notch"}, fc) &&
             fc.args.size() >= 2) {
             const std::string x_in = fc.args[0];
             const std::string cut  = fc.args[1];
-            const std::string q    = (fc.args.size() >= 3) ? fc.args[2] : "1.2";
+            std::string q = (fc.args.size() >= 3) ? fc.args[2] : "1.2";
             const char *next_fn = "lp";
-            if (fc.fn == "ladder" || fc.fn == "moog") { next_fn = "lp";     out_label = "SVF LOWPASS"; }
-            else if (fc.fn == "lp")                   { next_fn = "bp";     out_label = "SVF BANDPASS"; }
-            else if (fc.fn == "bp")                   { next_fn = "hp";     out_label = "SVF HIGHPASS"; }
-            else if (fc.fn == "hp")                   { next_fn = "notch";  out_label = "SVF NOTCH"; }
-            else                                      { next_fn = "ladder"; out_label = "24DB LADDER"; }
+            if (fc.fn == "ladder" || fc.fn == "moog") {
+                next_fn = "diode";      out_label = "18DB TB-303 DIODE";
+                q = "clamp((" + q + ")*0.28, 0, 0.94)";
+            } else if (fc.fn == "diode" || fc.fn == "tb303") {
+                next_fn = "sallen_key"; out_label = "KORG35 MS-20 SALLEN";
+                q = "clamp((" + q + ")*1.9, 0, 1.92)";
+            } else if (fc.fn == "sallen_key" || fc.fn == "korg35" || fc.fn == "ms20") {
+                next_fn = "lp";         out_label = "SVF LOWPASS";
+            } else if (fc.fn == "lp")   { next_fn = "bp";     out_label = "SVF BANDPASS"; }
+            else if (fc.fn == "bp")     { next_fn = "hp";     out_label = "SVF HIGHPASS"; }
+            else if (fc.fn == "hp")     { next_fn = "notch";  out_label = "SVF NOTCH"; }
+            else                        { next_fn = "ladder"; out_label = "24DB MOOG LADDER"; }
             const std::string rep = std::string(next_fn) + "(" + x_in + ", " + cut + ", " + q + ")";
             out_rhs = rhs.substr(0, fc.start) + rep + rhs.substr(fc.end);
             return true;
         }
 
-        // 2. NONLINEAR SHAPER FAMILY: ADAA TANH -> BUCHLA FOLD -> SOFTCLIP -> BIT CRUSH -> SLEW -> ADAA TANH
+        // 2. NONLINEAR SHAPER FAMILY: ADAA TANH -> J-A TAPE HYST -> BUCHLA FOLD -> SOFTCLIP -> BIT CRUSH -> SLEW -> ADAA TANH
         if ((role == ModuleRole::Shaper || role == ModuleRole::Bus) &&
-            find_first_call(rhs, {"adaa_tanh", "tanh", "adaa_fold", "fold", "softclip", "clip", "crush", "slew"}, fc) &&
+            find_first_call(rhs, {"adaa_tanh", "tanh", "hyst", "tape_hyst", "adaa_fold", "fold", "softclip", "clip", "crush", "slew"}, fc) &&
             !fc.args.empty()) {
             std::string x_in = fc.args[0];
             std::string keep_decls;
@@ -2069,23 +2107,29 @@ private:
             if (!keep_decls.empty()) x_in = "(" + x_in + ") + 0*(" + keep_decls + ")";
 
             std::string rep;
-            if (fc.fn == "adaa_tanh" || fc.fn == "tanh")      { rep = "adaa_fold(" + x_in + ")";       out_label = "BUCHLA WAVEFOLD"; }
-            else if (fc.fn == "adaa_fold" || fc.fn == "fold") { rep = "softclip(" + x_in + ")";        out_label = "WARM SOFTCLIP"; }
-            else if (fc.fn == "softclip" || fc.fn == "clip")  { rep = "crush(" + x_in + ", 5.5)";      out_label = "LOFI BIT CRUSH"; }
-            else if (fc.fn == "crush")                        { rep = "slew(" + x_in + ", 14)";        out_label = "ANALOG SLEW"; }
-            else                                              { rep = "adaa_tanh(" + x_in + ")";       out_label = "ADAA TUBE TANH"; }
+            if (fc.fn == "adaa_tanh" || fc.fn == "tanh")      { rep = "hyst(" + x_in + ", 2.6, 0.72, 0.45)"; out_label = "J-A TAPE HYSTERESIS"; }
+            else if (fc.fn == "hyst" || fc.fn == "tape_hyst") { rep = "adaa_fold(" + x_in + ")";             out_label = "BUCHLA WAVEFOLD"; }
+            else if (fc.fn == "adaa_fold" || fc.fn == "fold") { rep = "softclip(" + x_in + ")";              out_label = "WARM SOFTCLIP"; }
+            else if (fc.fn == "softclip" || fc.fn == "clip")  { rep = "crush(" + x_in + ", 5.5)";            out_label = "LOFI BIT CRUSH"; }
+            else if (fc.fn == "crush")                        { rep = "slew(" + x_in + ", 14)";              out_label = "ANALOG SLEW"; }
+            else                                              { rep = "adaa_tanh(" + x_in + ")";             out_label = "ADAA TUBE TANH"; }
             out_rhs = rhs.substr(0, fc.start) + rep + rhs.substr(fc.end);
             return true;
         }
 
-        // 3. TIME / DELAY FAMILY: DELAY -> COMB RESONATOR -> ALLPASS DIFFUSER -> DELAY
+        // 3. TIME / DELAY / FDN FAMILY: DELAY -> COMB -> ALLPASS -> HADAMARD FDN -> PITCH -> DELAY
         if ((role == ModuleRole::TimeFx || role == ModuleRole::Bus) &&
-            find_first_call(rhs, {"delay", "comb", "apf"}, fc) &&
+            find_first_call(rhs, {"delay", "comb", "apf", "fdn4", "tank", "pitch", "pitchshift"}, fc) &&
             fc.args.size() >= 2) {
             std::string x_in = fc.args[0];
             const std::string ms = fc.args[1];
             std::string fb = (fc.args.size() >= 3) ? fc.args[2] : "0.70";
             std::string damp = (fc.args.size() >= 4) ? fc.args[3] : "4200";
+            std::string keep_all;
+            for (size_t a = 1; a < fc.args.size(); ++a) {
+                const std::string d = extract_var_decls_from_rhs(fc.args[a], var_names);
+                if (!d.empty()) keep_all += (keep_all.empty() ? "" : " + ") + d;
+            }
             std::string rep;
             if (fc.fn == "delay") {
                 rep = "comb(" + x_in + ", " + ms + ", 0.72, 4200)";
@@ -2095,10 +2139,17 @@ private:
                 if (!d_keep.empty()) x_in = "(" + x_in + ") + 0*(" + d_keep + ")";
                 rep = "apf(" + x_in + ", " + ms + ", clamp(" + fb + ", 0.05, 0.90))";
                 out_label = "ALLPASS DIFFUSER";
+            } else if (fc.fn == "apf") {
+                if (!keep_all.empty()) x_in = "(" + x_in + ") + 0*(" + keep_all + ")";
+                rep = "fdn4(" + x_in + ", 2.6, 4800, 0.35, 0.65)";
+                out_label = "4X4 HADAMARD FDN";
+            } else if (fc.fn == "fdn4" || fc.fn == "tank") {
+                if (!keep_all.empty()) x_in = "(" + x_in + ") + 0*(" + keep_all + ")";
+                rep = "pitch(" + x_in + ", 0.14, 34)";
+                out_label = "EVENTIDE MICRO-PITCH";
             } else {
-                const std::string f_keep = (fc.args.size() >= 3) ? extract_var_decls_from_rhs(fb, var_names) : "";
-                if (!f_keep.empty()) x_in = "(" + x_in + ") + 0*(" + f_keep + ")";
-                rep = "delay(" + x_in + ", " + ms + ")";
+                if (!keep_all.empty()) x_in = "(" + x_in + ") + 0*(" + keep_all + ")";
+                rep = "delay(" + x_in + ", 42)";
                 out_label = "DELAY LINE";
             }
             out_rhs = rhs.substr(0, fc.start) + rep + rhs.substr(fc.end);
@@ -2192,7 +2243,9 @@ private:
                             if (arg == 0 && (dst_role == ModuleRole::Source || src_role == ModuleRole::Source)) return "FM";
                             if (arg == 1 && fn == "pulse") return "PWM";
                         }
-                        if (fn == "ladder" || fn == "moog" || fn == "lp" || fn == "hp" || fn == "bp" || fn == "notch") {
+                        if (fn == "ladder" || fn == "moog" || fn == "diode" || fn == "tb303" ||
+                            fn == "sallen_key" || fn == "korg35" || fn == "ms20" ||
+                            fn == "lp" || fn == "hp" || fn == "bp" || fn == "notch") {
                             if (arg == 0) return "IN";
                             if (arg == 1) return "FC";
                             return "Q";
@@ -2207,6 +2260,19 @@ private:
                             if (arg == 1) return "TIME";
                             return "FB";
                         }
+                        if (fn == "fdn4" || fn == "tank") {
+                            if (arg == 0) return "IN";
+                            if (arg == 1) return "RT60";
+                            return "DAMP";
+                        }
+                        if (fn == "pitch" || fn == "pitchshift") {
+                            if (arg == 0) return "IN";
+                            return (arg == 1) ? "SEMI" : "WIN";
+                        }
+                        if (fn == "comp_gr" || fn == "comp") {
+                            if (arg == 0) return "SC";
+                            return (arg == 1) ? "THR" : "RAT";
+                        }
                         if (fn == "sah" || fn == "latch") {
                             return (arg == 0) ? "IN" : "TRIG";
                         }
@@ -2216,6 +2282,7 @@ private:
                             return "IN";
                         }
                         if (fn == "adaa_fold" || fn == "fold" || fn == "adaa_tanh" || fn == "tanh" ||
+                            fn == "hyst" || fn == "tape_hyst" ||
                             fn == "softclip" || fn == "clip" || fn == "crush") {
                             return (src_role == ModuleRole::Modulator) ? "DRV" : "IN";
                         }
@@ -2326,14 +2393,26 @@ private:
 
         if (is_last) {
             mod.role = ModuleRole::Bus;
-            if (has("ladder(") || has("moog(")) mod.title = "LADDER -> OUT";
+            if (has("diode(") || has("tb303(")) mod.title = "DIODE -> OUT";
+            else if (has("sallen_key(") || has("korg35(") || has("ms20(")) mod.title = "SALLEN -> OUT";
+            else if (has("ladder(") || has("moog(")) mod.title = "LADDER -> OUT";
+            else if (has("hyst(") || has("tape_hyst(")) mod.title = "TAPE -> OUT";
+            else if (has("fdn4(") || has("tank(")) mod.title = "FDN -> OUT";
+            else if (has("pitch(") || has("pitchshift(")) mod.title = "PITCH -> OUT";
+            else if (has("comp_gr(") || has("comp(")) mod.title = "COMP -> OUT";
             else if (has("adaa_fold") || has("fold(")) mod.title = "FOLD -> OUT";
             else if (has("adaa_tanh") || has("tanh(")) mod.title = "SAT -> OUT";
             else if (has("comb(") || has("delay(")) mod.title = "DELAY -> OUT";
             else mod.title = "OUT BUS";
             return;
         }
-        if (has("ladder(") || has("moog(")) {
+        if (has("diode(") || has("tb303(")) {
+            mod.role = ModuleRole::Filter;
+            mod.title = "18DB DIODE";
+        } else if (has("sallen_key(") || has("korg35(") || has("ms20(")) {
+            mod.role = ModuleRole::Filter;
+            mod.title = "MS-20 SALLEN";
+        } else if (has("ladder(") || has("moog(")) {
             mod.role = ModuleRole::Filter;
             mod.title = "24DB LADDER";
         } else if (has("peak(") || has("shelf_lo(") || has("shelf_hi(")) {
@@ -2342,9 +2421,22 @@ private:
         } else if (has("lp(") || has("hp(") || has("bp(") || has("notch(")) {
             mod.role = ModuleRole::Filter;
             mod.title = has("hp(") ? "HP FILTER" : (has("bp(") ? "BP RESONATOR" : "SVF FILTER");
+        } else if (has("fdn4(") || has("tank(")) {
+            mod.role = ModuleRole::TimeFx;
+            mod.title = "HADAMARD FDN";
+        } else if (has("pitch(") || has("pitchshift(")) {
+            mod.role = ModuleRole::TimeFx;
+            mod.title = "PITCH SHIFT";
         } else if (has("comb(") || has("apf(") || has("delay(")) {
             mod.role = ModuleRole::TimeFx;
             mod.title = has("comb(") ? "COMB RESONATOR" : (has("apf(") ? "ALLPASS" : "DELAY LINE");
+        } else if (has("comp_gr(") || has("comp(")) {
+            mod.role = ModuleRole::Modulator;
+            mod.is_mod_source = true;
+            mod.title = "JAES DB COMP";
+        } else if (has("hyst(") || has("tape_hyst(")) {
+            mod.role = ModuleRole::Shaper;
+            mod.title = "TAPE HYST";
         } else if (has("adaa_fold(tri(")) {
             mod.role = ModuleRole::Source;
             mod.title = "FOLD-TRI OSC";
@@ -2438,15 +2530,20 @@ private:
             g.nodes.push_back(std::move(m));
         };
 
-        if (has("ladder(") || has("moog(")) push_stage(ModuleRole::Filter, "24DB LADDER", false);
+        if (has("diode(") || has("tb303(")) push_stage(ModuleRole::Filter, "18DB DIODE", false);
+        else if (has("sallen_key(") || has("korg35(") || has("ms20(")) push_stage(ModuleRole::Filter, "MS-20 SALLEN", false);
+        else if (has("ladder(") || has("moog(")) push_stage(ModuleRole::Filter, "24DB LADDER", false);
         else if (has("lp(") || has("hp(") || has("bp(") || has("peak(") || has("shelf_")) {
             push_stage(ModuleRole::Filter, has("peak(") || has("shelf_") ? "EQ STAGE" : "SVF FILTER", false);
         }
-        if (has("adaa_fold") || has("fold(")) push_stage(ModuleRole::Shaper, "ADAA FOLDER", false);
+        if (has("hyst(") || has("tape_hyst(")) push_stage(ModuleRole::Shaper, "TAPE HYST", false);
+        else if (has("adaa_fold") || has("fold(")) push_stage(ModuleRole::Shaper, "ADAA FOLDER", false);
         else if (has("adaa_tanh") || has("tanh(") || has("clip(") || has("crush(")) {
             push_stage(ModuleRole::Shaper, has("crush(") ? "BIT CRUSH" : "ADAA SHAPER", false);
         }
-        if (has("comb(") || has("apf(") || has("delay(")) {
+        if (has("fdn4(") || has("tank(")) push_stage(ModuleRole::TimeFx, "HADAMARD FDN", true);
+        else if (has("pitch(") || has("pitchshift(")) push_stage(ModuleRole::TimeFx, "PITCH SHIFT", false);
+        else if (has("comb(") || has("apf(") || has("delay(")) {
             push_stage(ModuleRole::TimeFx, has("comb(") ? "COMB DLY" : "DELAY LINE", has("comb(") || has("apf("));
         }
 

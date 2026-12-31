@@ -66,7 +66,7 @@ static const clap_plugin_descriptor_t s_formel_desc = {
     "https://audio.aethelburg.network",
     "https://github.com/aethelnet/aethel-instrument-shell",
     "https://aethelnet.gumroad.com/",
-    "1.0.0",
+    "2.0.0",
 #if AETHEL_FORMEL_IS_FX
     "Real-Time Mathematical DSP Effect — Type or paste equations, auto-mapped to 6 calibrated sliders with ADAA & 8x Polyphase Anti-Aliasing.",
 #else
@@ -397,12 +397,17 @@ struct AethelFormelPlug {
 
         std::vector<PickerItem> items = {
             {"QUICK", "ADAA TUBE SATURATOR",    "INSERT FX", "adaa_tanh(x*drive[0.5..8=2.4])"},
+            {"QUICK", "JILES-ATHERTON TAPE",    "INSERT FX", "hyst(x, drive[0.5..7=2.8], sat[0.1..0.95=0.72], 0.48)"},
             {"QUICK", "BUCHLA WAVEFOLDER",      "INSERT FX", "adaa_fold(x*fold[1..7=2.4])"},
-            {"QUICK", "24DB LADDER FILTER",     "INSERT FX", "ladder(x, fc[100..12000=1800], res[0.2..3.4=1.3])"},
+            {"QUICK", "24DB MOOG LADDER",       "INSERT FX", "ladder(x, fc[100..12000=1800], res[0.2..3.4=1.3])"},
+            {"QUICK", "18DB TB-303 DIODE",      "INSERT FX", "diode(x, fc[100..12000=1200], res[0.1..0.92=0.68])"},
+            {"QUICK", "KORG35 MS-20 SALLEN",    "INSERT FX", "sallen_key(x, fc[100..12000=1400], res[0.1..1.90=1.35])"},
+            {"QUICK", "JAES DB STEREO COMP",    "INSERT FX", "x*comp_gr(x, thr[-36..-2=-18], rat[1.5..12=4], 5, 80, 4)"},
+            {"QUICK", "4X4 HADAMARD FDN HALL",  "INSERT FX", "mix(x, fdn4(x, rt60[0.4..7=2.6], 4800, 0.35, 0.65), wet[0..1=0.35])"},
+            {"QUICK", "EVENTIDE MICRO-PITCH",   "INSERT FX", "mix(x, pitch(x, semi[-12..12=0.14], 34), wet[0..1=0.45])"},
             {"QUICK", "SVF BANDPASS RESONATOR", "INSERT FX", "bp(x, fc[160..9000=1400], q[0.6..8=2.2])"},
             {"QUICK", "SVF HIGHPASS CLEANER",   "INSERT FX", "hp(x, hpf[30..2400=140], 0.7)"},
             {"QUICK", "COMB RESONATOR (FB)",    "INSERT FX", "comb(x, ms[6..160=36], fb[0.1..0.85=0.62], 4800)"},
-            {"QUICK", "ALLPASS DIFFUSER",       "INSERT FX", "apf(x, ms[4..70=22], 0.68)"},
             {"QUICK", "LOFI BIT CRUSHER",       "INSERT FX", "crush(x, rate[600..18000=4800])"}
         };
 
@@ -733,11 +738,11 @@ struct AethelFormelPlug {
     void reload_library() {
         auto merge_unique = [](std::vector<FormelEntry> &dst, std::vector<FormelEntry> &&src) {
             for (auto &e : src) {
-                bool replaced = false;
-                for (auto &cur : dst) {
-                    if (cur.name == e.name) { cur = std::move(e); replaced = true; break; }
+                bool exists = false;
+                for (const auto &cur : dst) {
+                    if (cur.name == e.name) { exists = true; break; }
                 }
-                if (!replaced) dst.push_back(std::move(e));
+                if (!exists) dst.push_back(std::move(e));
             }
         };
         library = build_factory_formulas(kIsFx);
@@ -1570,8 +1575,15 @@ inline void draw_formel_stage(AethelFormelPlug *plug, CadCanvas &c, Rect stage, 
         }
     }
     const float max_st_w = std::max(60.0f, bx - (thdr.x + 28.0f));
+    bool st_clipped = false;
     while (st_line.size() > 8 && CadCanvas::measure_text(st_line.c_str(), 5.9f) > max_st_w) {
         st_line.pop_back();
+        st_clipped = true;
+    }
+    if (st_clipped && st_line.size() > 4) {
+        while (st_line.size() > 4 && (st_line.back() == ' ' || st_line.back() == '(')) st_line.pop_back();
+        if (st_line.size() > 4) st_line.resize(st_line.size() - 2);
+        st_line += "..";
     }
     c.draw_text(thdr.x + 20.0f, thdr.y + 7.5f, st_line.c_str(), 5.9f,
                 (plug->toast_sec > 0.0f) ? p.accent : (plug->last_compile_ok ? p.text_pri : p.warn),
@@ -1684,8 +1696,8 @@ inline void draw_formel_stage(AethelFormelPlug *plug, CadCanvas &c, Rect stage, 
     c.draw_hline(term_box.x, term_box.right(), leg_y, p.border);
     c.fill_rect(term_box.x + 1.0f, leg_y + 1.0f, term_box.w - 2.0f, foot_h - 2.0f, p.bg);
     const char *legend = kIsFx
-        ? "SIG: X L R MID SIDE CH T BPM BEAT PREV  |  EQ: LADDER LP HP BP PEAK SHELF_LO SHELF_HI  |  TIME/NL: DELAY COMB APF PH ADAA_TANH ADAA_FOLD ENVF SLEW CRUSH"
-        : "SIG: PHASE W FREQ ENV GATE VEL T BPM BEAT CH  |  OSC: SAW PULSE TRI SINE PH NOISE  |  DSP: LADDER LP HP BP COMB APF DELAY PEAK ADAA_FOLD ADAA_TANH";
+        ? "SIG: X L R MID SIDE CH BPM BEAT  |  FLT: LADDER DIODE SALLEN_KEY LP HP BP PEAK  |  DSP: HYST COMP_GR FDN4 PITCH DELAY COMB APF ADAA_TANH ADAA_FOLD"
+        : "SIG: PHASE FREQ ENV GATE VEL BPM CH  |  OSC: SAW PULSE TRI SINE PH NOISE  |  DSP: LADDER DIODE SALLEN_KEY LP HP HYST FDN4 PITCH COMB ADAA_FOLD ADAA_TANH";
     c.draw_text(term_box.x + 8.0f, leg_y + 7.0f, legend, 5.2f, p.text_dim, CadCanvas::Align::Left, 0.92f);
 
     if (plug->toast_sec > 0.0f) plug->toast_sec = std::max(0.0f, plug->toast_sec - 0.033f);

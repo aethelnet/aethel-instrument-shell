@@ -569,6 +569,32 @@ AETHEL_EXPORT int studio_formel_compile(int is_fx_i, int len) {
     return 1;
 }
 
+AETHEL_EXPORT int studio_formel_list_factory(int is_fx_i) {
+    const bool is_fx = (is_fx_i != 0);
+    auto list = aethel_formel::build_factory_formulas(is_fx);
+    std::string j = "[";
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (i > 0) j += ",";
+        const auto &e = list[i];
+        std::string cat = "00 CORE", title = e.name;
+        const size_t sl = e.name.find(" / ");
+        if (sl != std::string::npos) {
+            cat = e.name.substr(0, sl);
+            title = e.name.substr(sl + 3);
+        }
+        j += "{\"i\":"; j += std::to_string(i);
+        j += ",\"cat\":\""; j += json_escape(cat); j += "\"";
+        j += ",\"name\":\""; j += json_escape(title); j += "\"";
+        j += ",\"full\":\""; j += json_escape(e.name); j += "\"";
+        j += ",\"notes\":\""; j += json_escape(e.notes); j += "\"}";
+    }
+    j += "]";
+    const size_t n = std::min(j.size(), static_cast<size_t>(kStrBufCap - 1));
+    std::memcpy(g_str_out, j.data(), n);
+    g_str_out[n] = '\0';
+    return static_cast<int>(list.size());
+}
+
 AETHEL_EXPORT int studio_formel_load_factory(int is_fx_i, int idx) {
     const bool is_fx = (is_fx_i != 0);
     auto list = aethel_formel::build_factory_formulas(is_fx);
