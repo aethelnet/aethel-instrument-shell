@@ -341,6 +341,31 @@ jobs:
           path: paid-store/*.zip
           retention-days: 30
 
+      - name: Sync Paid Flagships (Win + Linux) to Aethel Vault (Auto-Updates Gumroad Buyers!)
+        if: ${{ secrets.AETHEL_VAULT_UPLOAD_KEY != '' }}
+        env:
+          AETHEL_VAULT_UPLOAD_KEY: ${{ secrets.AETHEL_VAULT_UPLOAD_KEY }}
+        run: |
+          shopt -s nullglob
+          TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
+          for slug in Aethel-ZERFALL Aethel-ODE-COMP Aethel-KOERPER; do
+            for plat in Windows-x64 Linux-x64; do
+              f="paid-store/${slug}-${plat}.zip"
+              if [ -f "$f" ]; then
+                echo "Syncing $f -> Aethel Vault ($TAG)..."
+                curl -fsS --retry 3 -X PUT \
+                  -H "Authorization: Bearer ${AETHEL_VAULT_UPLOAD_KEY}" \
+                  --data-binary "@${f}" \
+                  "https://feed.aethelburg.network/vault/api/upload/${slug}/${slug}-${plat}.zip?version=${TAG}"
+                echo ""
+              fi
+            done
+            curl -fsS --retry 3 -X POST \
+              -H "Authorization: Bearer ${AETHEL_VAULT_UPLOAD_KEY}" \
+              "https://feed.aethelburg.network/vault/api/repack/${slug}?version=${TAG}"
+            echo ""
+          done
+
   publish-macos:
     needs: [build-macos, publish-release]
     runs-on: ubuntu-latest
@@ -366,3 +391,25 @@ jobs:
             exit 1
           fi
           gh release upload "$TAG" mac-public/*.zip --repo "${{ github.repository }}" --clobber
+
+      - name: Sync Paid Flagships (macOS Universal) to Aethel Vault & Repack All-Platforms
+        if: ${{ secrets.AETHEL_VAULT_UPLOAD_KEY != '' }}
+        env:
+          AETHEL_VAULT_UPLOAD_KEY: ${{ secrets.AETHEL_VAULT_UPLOAD_KEY }}
+        run: |
+          TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
+          for slug in Aethel-ZERFALL Aethel-ODE-COMP Aethel-KOERPER; do
+            f="mac-artifacts/${slug}-macOS-Universal.zip"
+            if [ -f "$f" ]; then
+              echo "Syncing $f -> Aethel Vault ($TAG)..."
+              curl -fsS --retry 3 -X PUT \
+                -H "Authorization: Bearer ${AETHEL_VAULT_UPLOAD_KEY}" \
+                --data-binary "@${f}" \
+                "https://feed.aethelburg.network/vault/api/upload/${slug}/${slug}-macOS-Universal.zip?version=${TAG}"
+              echo ""
+              curl -fsS --retry 3 -X POST \
+                -H "Authorization: Bearer ${AETHEL_VAULT_UPLOAD_KEY}" \
+                "https://feed.aethelburg.network/vault/api/repack/${slug}?version=${TAG}"
+              echo ""
+            fi
+          done
