@@ -48,18 +48,28 @@ os=4
 aux1=0.0
 aux2=1.0
 out=0.0
-formula=a = adaa_tanh(drive[0.5..10=2.2]*x); fc = cutoff[40..18000=1800]; out = lp(lp(a, fc, res[0.6..10=2.4]), fc, 0.95)
-notes=Saturating 24dB/oct 4-pole ZDF lowpass filter with pre-filter ADAA drive and liquid resonance.
+formula=a = adaa_tanh(drive[0.5..8=1.8]*x); out = ladder(a, cutoff[40..18000=1800], res[0.0..3.7=1.8])
+notes=Authentic 4-pole 24dB/oct saturating TPT/ZDF transistor ladder (Moog topology) with ADAA pre-drive.
 ---
 cat=04 EQ
-name=MS-20 DUAL HP+LP FX
+name=MS-20 KORG35 SALLEN-KEY
 kind=fx
 os=4
 aux1=0.0
 aux2=1.0
 out=0.0
-formula=h = hp(x, hpf[25..6000=180], hq[0.6..8=2.2]); out = lp(adaa_clip(drive[0.5..8=1.8]*h), lpf[150..18000=4200], lq[0.6..8=2.6])
-notes=Korg MS-20 serial highpass-into-lowpass resonant filter pair with raw diode-clipped saturation in between.
+formula=h = hp(x, hpf[25..6000=85], hq[0.6..6=1.4]); out = sallen_key(h*drive[0.5..5=1.35], lpf[60..18000=2800], res[0.0..1.98=1.45])
+notes=Authentic Korg MS-20 ZDF Sallen-Key LPF with asymmetric silicon diode clipping inside the resonance feedback loop.
+---
+cat=04 EQ
+name=TB-303 18DB DIODE LADDER
+kind=fx
+os=4
+aux1=0.0
+aux2=1.0
+out=0.0
+formula=a = adaa_tanh(drive[0.5..8=2.2]*x); out = diode(a, cutoff[45..16000=1400], res[0.0..0.96=0.68])
+notes=Authentic Roland TB-303 / EMS 18dB/oct bidirectionally coupled ZDF diode ladder with upward acid resonance bite.
 ---
 cat=04 EQ
 name=TALKING VOWEL FORMANT

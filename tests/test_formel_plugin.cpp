@@ -101,10 +101,10 @@ int main() {
         std::printf("[PASS] Compiler precedence, short-circuit ternary, range auto-sliders & syntax errors (%s)\n", bad.error_msg);
     }
 
-    // 2. Verify all 16 factory formulas (8 Synth + 8 FX) compile & produce finite, bounded, audible audio
+    // 2. Verify all embedded canonical factory formulas (Synth + FX) compile & produce finite, bounded, audible audio
     {
         auto synth_list = build_factory_formulas(false);
-        assert(synth_list.size() == 8);
+        assert(synth_list.size() >= 56);
         for (const auto &e : synth_list) {
             CompiledFormula cf = FormulaCompiler::compile(e.formula);
             if (!cf.valid) {
@@ -128,7 +128,7 @@ int main() {
         }
 
         auto fx_list = build_factory_formulas(true);
-        assert(fx_list.size() == 8);
+        assert(fx_list.size() >= 59);
         for (const auto &e : fx_list) {
             CompiledFormula cf = FormulaCompiler::compile(e.formula);
             if (!cf.valid) {

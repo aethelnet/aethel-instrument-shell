@@ -731,13 +731,20 @@ struct AethelFormelPlug {
     }
 
     void reload_library() {
+        auto merge_unique = [](std::vector<FormelEntry> &dst, std::vector<FormelEntry> &&src) {
+            for (auto &e : src) {
+                bool replaced = false;
+                for (auto &cur : dst) {
+                    if (cur.name == e.name) { cur = std::move(e); replaced = true; break; }
+                }
+                if (!replaced) dst.push_back(std::move(e));
+            }
+        };
         library = build_factory_formulas(kIsFx);
-        auto disk = load_disk_formula_packs(kIsFx);
-        for (auto &e : disk) library.push_back(std::move(e));
+        merge_unique(library, load_disk_formula_packs(kIsFx));
         if (!kIsFx) {
             fx_library = build_factory_formulas(true);
-            auto fx_disk = load_disk_formula_packs(true);
-            for (auto &e : fx_disk) fx_library.push_back(std::move(e));
+            merge_unique(fx_library, load_disk_formula_packs(true));
         }
     }
 

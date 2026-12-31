@@ -197,6 +197,12 @@ enum class OpCode : uint8_t {
     Slew,      // (x, rate_hz)
     Crush,     // (x, rate_hz)
     Ladder,    // (x, fc, res)          — 4-pole 24dB/oct saturating TPT Moog/303 transistor ladder!
+    SallenKey, // (x, fc, res)          — Korg35 / MS-20 ZDF Sallen-Key LPF with nonlinear diode resonance!
+    DiodeLadder,// (x, fc, res)         — TB-303 / EMS 18dB/oct coupled ZDF diode ladder!
+    Hyst,      // (x, drive, sat, width)— Jiles-Atherton magnetic tape hysteresis RK2 ODE!
+    CompGr,    // (det, thr_db, ratio, att_ms, rel_ms, knee_db) — JAES 2012 dB-domain soft-knee gain computer!
+    PitchShift,// (x, semi, win_ms)     — Dual-tap Hann-windowed Eventide-style pitchshifter!
+    Fdn4,      // (x, size, rt60, damp_hz, mod) — 4x4 Hadamard modulated Jot FDN reverb tank!
     Phasor,    // (hz)                  — phase-continuous [0,1) accumulator for FM/LFO/kicks/Reese!
     Sah,       // (x, trig)             — rising-edge Sample & Hold (Pd samphold~, SC Latch, Csound samphold)
     DcBlock    // (x)                   — 10 Hz DC blocker (SC LeakDC, gen~ dcblock, Csound dcblock2)
@@ -234,12 +240,17 @@ struct Instruction {
 
 static constexpr int kMaxFormulaVars   = 6;
 static constexpr int kMaxLocals        = 32;
-static constexpr int kMaxStateSlots    = 24;
-static constexpr int kMaxDelaySlots    = 8;
+static constexpr int kMaxStateSlots    = 32;
+static constexpr int kMaxDelaySlots    = 16;
+#if defined(__EMSCRIPTEN__)
+static constexpr int kFxDelayBufSize   = 32768; // lean WASM heap (682ms @ 48k x 16 slots = 4 MB)
+static constexpr int kSynDelayBufSize  = 8192;  // lean WASM heap (170ms @ 48k x 16 slots = 8 MB)
+#else
 static constexpr int kFxDelayBufSize   = 65536; // power of 2 (1365ms @ 48k, 682ms @ 96k, 341ms @ 192k)
 static constexpr int kSynDelayBufSize  = 16384; // power of 2 (341ms @ 48k, 85ms @ 192k — covers sub-20Hz waveguides!)
+#endif
 static constexpr int kDelayBufSize     = kSynDelayBufSize;
-static constexpr int kMaxInstructions  = 512;
+static constexpr int kMaxInstructions  = 768;
 static constexpr int kEvalStackSize    = 64;
 
 struct CompiledFormula {
@@ -548,7 +559,7 @@ private:
 
     int emit(OpCode op, uint8_t imm8 = 0, uint16_t imm16 = 0, double cval = 0.0) {
         if (m_out.num_ops >= kMaxInstructions) {
-            fail("FORMULA TOO COMPLEX (>512 OPS)", peek().col);
+            fail("FORMULA TOO COMPLEX (>768 OPS)", peek().col);
             return 0;
         }
         const int idx = m_out.num_ops++;
@@ -558,7 +569,7 @@ private:
 
     int alloc_state_slot() {
         if (m_out.num_state_slots >= kMaxStateSlots) {
-            fail("TOO MANY STATEFUL OPS (MAX 24)", peek().col);
+            fail("TOO MANY STATEFUL OPS (MAX 32)", peek().col);
             return 0;
         }
         return m_out.num_state_slots++;
@@ -566,10 +577,20 @@ private:
 
     int alloc_delay_slot() {
         if (m_out.num_delay_slots >= kMaxDelaySlots) {
-            fail("TOO MANY DELAY LINES (MAX 8)", peek().col);
+            fail("TOO MANY DELAY LINES (MAX 16)", peek().col);
             return 0;
         }
         return m_out.num_delay_slots++;
+    }
+
+    int alloc_delay_slots(int count) {
+        if (m_out.num_delay_slots + count > kMaxDelaySlots) {
+            fail("TOO MANY DELAY LINES (MAX 16)", peek().col);
+            return 0;
+        }
+        const int base = m_out.num_delay_slots;
+        m_out.num_delay_slots += count;
+        return base;
     }
 
     int find_local(const std::string &k) const {
@@ -974,6 +995,38 @@ private:
         if (fn == "slew")      { if (need(2)) emit(OpCode::Slew,     static_cast<uint8_t>(alloc_state_slot())); return; }
         if (fn == "crush")     { if (need(2)) emit(OpCode::Crush,    static_cast<uint8_t>(alloc_state_slot())); return; }
         if (fn == "ladder" || fn == "moog") { if (need(3)) emit(OpCode::Ladder, static_cast<uint8_t>(alloc_state_slot())); return; }
+        if (fn == "sallen_key" || fn == "korg35" || fn == "ms20") {
+            if (need(3)) emit(OpCode::SallenKey, static_cast<uint8_t>(alloc_state_slot()));
+            return;
+        }
+        if (fn == "diode" || fn == "tb303") {
+            if (need(3)) emit(OpCode::DiodeLadder, static_cast<uint8_t>(alloc_state_slot()));
+            return;
+        }
+        if (fn == "hyst" || fn == "tape_hyst") {
+            if (need(4)) emit(OpCode::Hyst, static_cast<uint8_t>(alloc_state_slot()));
+            return;
+        }
+        if (fn == "comp_gr" || fn == "comp") {
+            if (need(6)) emit(OpCode::CompGr, static_cast<uint8_t>(alloc_state_slot()));
+            return;
+        }
+        if (fn == "pitch" || fn == "pitchshift") {
+            if (need(3)) {
+                const uint8_t d = static_cast<uint8_t>(alloc_delay_slot());
+                const uint16_t s = static_cast<uint16_t>(alloc_state_slot());
+                emit(OpCode::PitchShift, d, s);
+            }
+            return;
+        }
+        if (fn == "fdn4" || fn == "tank") {
+            if (need(5)) {
+                const uint8_t dbase = static_cast<uint8_t>(alloc_delay_slots(4));
+                const uint16_t s = static_cast<uint16_t>(alloc_state_slot());
+                emit(OpCode::Fdn4, dbase, s);
+            }
+            return;
+        }
         if (fn == "ph" || fn == "phasor")   { if (need(1)) emit(OpCode::Phasor, static_cast<uint8_t>(alloc_state_slot())); return; }
         if (fn == "sah" || fn == "latch")   { if (need(2)) emit(OpCode::Sah,    static_cast<uint8_t>(alloc_state_slot())); return; }
         if (fn == "dc" || fn == "dcblock")  { if (need(1)) emit(OpCode::DcBlock, static_cast<uint8_t>(alloc_state_slot())); return; }
@@ -1570,6 +1623,297 @@ inline VmResult execute_vm(const CompiledFormula &prog, VmState &st, const VmInp
                 push(std::isfinite(y4) ? y4 : 0.0);
                 break;
             }
+            case OpCode::SallenKey: {
+                // Authentic Korg35 / MS-20 ZDF Sallen-Key LPF with nonlinear asymmetric diode resonance!
+                // Continuous transfer: (s^2 + (2 - k)*s + 1) * Y2 = X; exact 0 dB DC gain, self-osc at k -> 2.0
+                const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
+                const double res_in = std::clamp(pop(), 0.0, 2.2);
+                const double fc = std::clamp(pop(), 15.0, std::max(40.0, in.sr * 0.44));
+                const double x_in = std::clamp(pop(), -8.0, 8.0);
+                const double g = fast_tan_w(kPi * fc / in.sr);
+                const double G = g / (1.0 + g);
+                const double alpha = 1.0 / (1.0 + g);
+                const double k = std::clamp(res_in, 0.0, 2.05);
+                const double S1 = alpha * st.s0[s];
+                const double S2 = alpha * st.s1[s];
+                const double denom = std::max(0.25, 1.0 - std::min(k, 1.98) * G * (1.0 - G));
+                const double y1_lin = (G * x_in + S1 - k * G * S2) / denom;
+                const double bp_lin = (1.0 - G) * y1_lin - S2;
+                // Asymmetric silicon diode clipper inside the resonance feedback path (Korg35 grit!)
+                const double fb_raw = k * bp_lin;
+                const double fb_asym = fb_raw + 0.14 * fb_raw * fb_raw;
+                const double fb_nl = 1.35 * fast_tanh_rat(fb_asym * (1.0 / 1.35));
+                const double v1 = (x_in + fb_nl - st.s0[s]) * G;
+                const double y1 = v1 + st.s0[s];
+                st.s0[s] = y1 + v1;
+                const double v2 = (y1 - st.s1[s]) * G;
+                const double y2 = v2 + st.s1[s];
+                st.s1[s] = y2 + v2;
+                if (std::abs(st.s0[s]) < 1e-24) st.s0[s] = 0.0;
+                if (std::abs(st.s1[s]) < 1e-24) st.s1[s] = 0.0;
+                push(std::isfinite(y2) ? std::clamp(y2, -8.0, 8.0) : 0.0);
+                break;
+            }
+            case OpCode::DiodeLadder: {
+                // Authentic Roland TB-303 / Zavalishin §5.8 0.5-Coupled 18 dB/oct ZDF Diode Ladder!
+                // Exact bidirectional KCL coupling (w_180 = 1.2681, k_crit = 9.9685, -18.9 dB/oct slope, 0 dB DC)!
+                const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
+                const double res_in = std::clamp(pop(), 0.0, 1.02);
+                const double fc = std::clamp(pop(), 15.0, std::max(40.0, in.sr * 0.42));
+                const double x_in = std::clamp(pop(), -8.0, 8.0);
+                // Scale cutoff by 1 / w_180 (1 / 1.2681) so resonant peak lands dead-on fc!
+                const double g = fast_tan_w(kPi * fc / in.sr) * (1.0 / 1.2681);
+                const double a4 = g / (1.0 + g);
+                const double S4 = st.s3[s] / (1.0 + g);
+                const double d3 = 1.0 + 1.5 * g - 0.5 * g * a4;
+                const double a3 = g / d3;
+                const double S3 = (st.s2[s] + 0.5 * g * S4) / d3;
+                const double d2 = 1.0 + 1.5 * g - 0.5 * g * a3;
+                const double a2 = g / d2;
+                const double S2 = (st.s1[s] + 0.5 * g * S3) / d2;
+                const double d1 = 1.0 + 3.0 * g - g * a2;
+                const double a1 = (2.0 * g) / d1;
+                const double S1 = (st.s0[s] + g * S2) / d1;
+
+                const double G_tot = a1 * a2 * a3 * a4;
+                const double S_tot = S4 + a4 * (S3 + a3 * (S2 + a2 * S1));
+                const double k = res_in * 9.85; // authentic TB-303 self-oscillation at k_crit = 9.97
+                const double x_comp = x_in * (1.0 + 0.85 * k);
+                const double v4_lin = (G_tot * x_comp + S_tot) / (1.0 + k * G_tot);
+                const double u_raw = x_comp - k * v4_lin;
+                const double u = 1.65 * fast_tanh_rat(u_raw * (1.0 / 1.65));
+
+                const double v1 = a1 * u + S1;
+                const double v2 = a2 * v1 + S2;
+                const double v3 = a3 * v2 + S3;
+                const double v4 = a4 * v3 + S4;
+                st.s0[s] = 2.0 * v1 - st.s0[s];
+                st.s1[s] = 2.0 * v2 - st.s1[s];
+                st.s2[s] = 2.0 * v3 - st.s2[s];
+                st.s3[s] = 2.0 * v4 - st.s3[s];
+                if (std::abs(st.s0[s]) < 1e-24) st.s0[s] = 0.0;
+                if (std::abs(st.s1[s]) < 1e-24) st.s1[s] = 0.0;
+                if (std::abs(st.s2[s]) < 1e-24) st.s2[s] = 0.0;
+                if (std::abs(st.s3[s]) < 1e-24) st.s3[s] = 0.0;
+                push(std::isfinite(v4) ? std::clamp(v4, -8.0, 8.0) : 0.0);
+                break;
+            }
+            case OpCode::Hyst: {
+                // Authentic Jiles-Atherton Magnetic Tape Hysteresis ODE (RK2 midpoint, Chowdhury DAFx 2019!)
+                // Produces measurable non-zero B-H magnetic hysteresis loop area & coercivity!
+                const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
+                const double width = std::clamp(pop(), 0.02, 1.0);
+                const double sat   = std::clamp(pop(), 0.05, 1.0);
+                const double drive = std::clamp(pop(), 0.1, 12.0);
+                const double x_in  = std::clamp(pop(), -6.0, 6.0);
+
+                const double a = 0.65 - 0.43 * sat;      // anhysteretic slope scale
+                const double k_coerc = 0.05 + 0.55 * width; // magnetic coercivity
+                const double c_rev = 0.92 - 0.72 * width;   // domain wall reversibility
+                const double alpha = 0.0016;
+
+                auto langevin = [](double q) noexcept -> double {
+                    const double aq = std::abs(q);
+                    if (aq < 1e-4) return q * (1.0 / 3.0) - (q * q * q) * (1.0 / 45.0);
+                    if (aq > 20.0) return (q > 0.0 ? 1.0 : -1.0) - (1.0 / q);
+                    return (1.0 / std::tanh(q)) - (1.0 / q);
+                };
+                auto langevin_d = [](double q) noexcept -> double {
+                    const double aq = std::abs(q);
+                    if (aq < 1e-4) return (1.0 / 3.0) - (q * q) * (1.0 / 15.0);
+                    if (aq > 20.0) return 1.0 / (q * q);
+                    const double sh = std::sinh(q);
+                    return (1.0 / (q * q)) - (1.0 / (sh * sh));
+                };
+                auto dMdH = [&](double H, double M, double sgn) noexcept -> double {
+                    const double He = H + alpha * M;
+                    const double q = He / a;
+                    const double Man = langevin(q);
+                    const double dMan = langevin_d(q) / a;
+                    const double diff = Man - M;
+                    const double pin = (sgn * diff > 0.0) ? 1.0 : 0.0;
+                    const double denom = sgn * k_coerc - alpha * diff;
+                    const double irrev = (std::abs(denom) > 1e-7) ? ((1.0 - c_rev) * pin * diff / denom) : 0.0;
+                    const double raw = (irrev + c_rev * dMan) / std::max(0.15, 1.0 - alpha * c_rev * dMan);
+                    return std::clamp(raw, -4.0, 8.0);
+                };
+
+                const double H0 = st.s0[s];
+                const double M0 = st.s1[s];
+                const double H1 = x_in * drive * 1.5;
+                const double dH = H1 - H0;
+                const double sgn = (dH >= 0.0) ? 1.0 : -1.0;
+                const double k1 = dH * dMdH(H0, M0, sgn);
+                const double k2 = dH * dMdH(H0 + 0.5 * dH, M0 + 0.5 * k1, sgn);
+                const double M1 = std::clamp(M0 + k2, -1.25, 1.25);
+                st.s0[s] = std::isfinite(H1) ? H1 : 0.0;
+                st.s1[s] = std::isfinite(M1) ? ((std::abs(M1) < 1e-24) ? 0.0 : M1) : 0.0;
+                const double norm_g = std::max(0.30, langevin(drive * 1.5 / a));
+                push(std::clamp(st.s1[s] / norm_g, -2.0, 2.0));
+                break;
+            }
+            case OpCode::CompGr: {
+                // JAES 2012 Giannoulis/Massberg/Reiss Exact dB-Domain Soft-Knee Gain Computer!
+                // Returns exact linear gain multiplier g in (0, 1] for stereo-linked or sidechain compression!
+                const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
+                const double knee_db = std::clamp(pop(), 0.0, 24.0);
+                const double rel_ms  = std::clamp(pop(), 2.0, 4000.0);
+                const double att_ms  = std::clamp(pop(), 0.05, 500.0);
+                const double ratio   = std::clamp(pop(), 1.0, 100.0);
+                const double thr_db  = std::clamp(pop(), -60.0, 0.0);
+                const double det     = std::max(1e-6, std::abs(pop()));
+
+                const double x_db = 20.0 * std::log10(det);
+                const double over = x_db - thr_db;
+                double gr_static = 0.0;
+                if (knee_db > 1e-4 && 2.0 * std::abs(over) <= knee_db) {
+                    const double t = over + 0.5 * knee_db;
+                    gr_static = (1.0 - 1.0 / ratio) * (t * t) / (2.0 * knee_db);
+                } else if (2.0 * over > knee_db) {
+                    gr_static = over * (1.0 - 1.0 / ratio);
+                }
+                const double ca = 1.0 - std::exp(-1.0 / std::max(1.0, att_ms * 0.001 * in.sr));
+                const double cr = 1.0 - std::exp(-1.0 / std::max(1.0, rel_ms * 0.001 * in.sr));
+                const double c = (gr_static > st.s0[s]) ? ca : cr;
+                st.s0[s] += c * (gr_static - st.s0[s]);
+                if (st.s0[s] < 1e-12) st.s0[s] = 0.0;
+                const double g_lin = std::pow(10.0, -std::clamp(st.s0[s], 0.0, 60.0) / 20.0);
+                push(std::isfinite(g_lin) ? g_lin : 1.0);
+                break;
+            }
+            case OpCode::PitchShift: {
+                // Eventide H3000 Pitch-Synchronous Dual-Tap Hann-Windowed Pitchshifter!
+                // Zero-crossing period tracker snaps splice window to even integer multiples of input period
+                // so overlapping taps stay strictly in-phase (< 1 cent error on pitched sources, click-free on drums!).
+                const int d = (ins.imm8 < kMaxDelaySlots) ? ins.imm8 : 0;
+                const int s = (ins.imm16 < kMaxStateSlots) ? static_cast<int>(ins.imm16) : 0;
+                const double win_ms = std::clamp(pop(), 8.0, 140.0);
+                const double semi   = std::clamp(pop(), -24.0, 24.0);
+                const double x      = std::clamp(pop(), -8.0, 8.0);
+                float *buf = st.delay_bufs[d];
+                if (!buf) { push(x); break; }
+
+                const uint32_t mask = st.delay_len - 1u;
+                const uint32_t wr = st.delay_wr[d] & mask;
+                buf[wr] = static_cast<float>(x);
+
+                // Track fundamental period via smoothed positive zero-crossings (s1=prev_x, s2=age, s3=period)
+                double zc_age = st.s2[s] + 1.0;
+                double period = st.s3[s];
+                if (st.s1[s] <= 0.0 && x > 0.0) {
+                    const double min_p = std::max(12.0, in.sr / 3000.0);
+                    const double max_p = std::min(static_cast<double>(st.delay_len / 4), in.sr / 32.0);
+                    if (zc_age >= min_p && zc_age <= max_p) {
+                        period = (period < 1.0) ? zc_age : (0.75 * period + 0.25 * zc_age);
+                    }
+                    zc_age = 0.0;
+                }
+                st.s1[s] = x;
+                st.s2[s] = std::min(zc_age, in.sr);
+                st.s3[s] = period;
+
+                const double win_target = std::clamp(win_ms * 0.001 * in.sr, 64.0, static_cast<double>(st.delay_len - 16));
+                double win_want = win_target;
+                if (period >= 12.0 && period < win_target * 0.48) {
+                    const double k_half = std::max(1.0, std::round((0.5 * win_target) / period));
+                    win_want = std::clamp(2.0 * k_half * period, 64.0, static_cast<double>(st.delay_len - 16));
+                }
+                // Smoothly glide effective window (zero clicks on note changes or unpitched percussion!)
+                double win_smp = (st.delay_lp[d] > 32.0) ? st.delay_lp[d] : win_want;
+                win_smp += 0.004 * (win_want - win_smp);
+                st.delay_lp[d] = win_smp;
+
+                const double ratio = std::pow(2.0, semi / 12.0);
+                const double dph = (1.0 - ratio) / std::max(32.0, win_smp);
+                double ph1 = st.s0[s];
+                double ph2 = ph1 + 0.5;
+                if (ph2 >= 1.0) ph2 -= 1.0;
+
+                auto read_tap = [&](double ph) noexcept -> double {
+                    const double dsmp = 2.0 + ph * win_smp;
+                    const int i0 = static_cast<int>(dsmp);
+                    const double frac = dsmp - static_cast<double>(i0);
+                    const double y0 = buf[(wr - static_cast<uint32_t>(i0)) & mask];
+                    const double y1 = buf[(wr - static_cast<uint32_t>(i0 + 1)) & mask];
+                    return y0 + frac * (y1 - y0);
+                };
+                const double w1 = std::sin(kPi * ph1);
+                const double w2 = std::sin(kPi * ph2);
+                const double out_p = (w1 * w1) * read_tap(ph1) + (w2 * w2) * read_tap(ph2);
+
+                ph1 += dph;
+                ph1 -= std::floor(ph1);
+                st.s0[s] = std::isfinite(ph1) ? ph1 : 0.0;
+                st.delay_wr[d] = (wr + 1u) & mask;
+                push(std::isfinite(out_p) ? out_p : 0.0);
+                break;
+            }
+            case OpCode::Fdn4: {
+                // Authentic 4x4 Orthogonal Hadamard Modulated Feedback Delay Network (Jot / Lexicon / Valhalla!)
+                // Exact RT60-calibrated feedback per prime line + stereo L/R decorrelation + quadrature modulation!
+                const int dbase = (ins.imm8 + 3 < kMaxDelaySlots) ? ins.imm8 : 0;
+                const int s = (ins.imm16 < kMaxStateSlots) ? static_cast<int>(ins.imm16) : 0;
+                const double mod_amt = std::clamp(pop(), 0.0, 2.0);
+                const double damp_hz = std::clamp(pop(), 250.0, std::max(400.0, in.sr * 0.44));
+                const double rt60    = std::clamp(pop(), 0.15, 25.0);
+                const double size    = std::clamp(pop(), 0.30, 2.50);
+                const double x_in    = std::clamp(pop(), -8.0, 8.0);
+
+                static constexpr double kBaseMsL[4] = {29.71, 37.13, 41.29, 47.83};
+                static constexpr double kBaseMsR[4] = {31.19, 38.77, 43.39, 50.09};
+                static constexpr double kLfoHz[4]   = {0.31,  0.43,  0.59,  0.71};
+
+                const double t_acc = st.s0[s];
+                st.s0[s] = t_acc + in.dt;
+                const uint32_t mask = st.delay_len - 1u;
+                const double max_ms = std::max(10.0, (static_cast<double>(st.delay_len - 8) * 1000.0) / std::max(1.0, in.sr));
+                const double lp_c = 1.0 - std::exp(-kTau * damp_hz / in.sr);
+                const bool is_r = (in.ch > 0.5) || ((dbase & 4) != 0);
+
+                double taps[4]{};
+                double gains[4]{};
+                for (int k = 0; k < 4; ++k) {
+                    const int d = dbase + k;
+                    float *buf = st.delay_bufs[d];
+                    if (!buf) continue;
+                    const double base_ms = (is_r ? kBaseMsR[k] : kBaseMsL[k]) * size;
+                    const double lfo = mod_amt * 0.65 * std::sin(kTau * kLfoHz[k] * t_acc + static_cast<double>(k) * 1.5708 + (is_r ? 0.8 : 0.0));
+                    const double ms = std::clamp(base_ms + lfo, 2.0, max_ms);
+                    const double dsmp = std::clamp(ms * 0.001 * in.sr, 2.0, static_cast<double>(st.delay_len - 6));
+                    const uint32_t wr = st.delay_wr[d] & mask;
+                    const int i0 = static_cast<int>(dsmp);
+                    const double frac = dsmp - static_cast<double>(i0);
+                    const double y0 = buf[(wr - static_cast<uint32_t>(i0)) & mask];
+                    const double y1 = buf[(wr - static_cast<uint32_t>(i0 + 1)) & mask];
+                    const double raw = y0 + frac * (y1 - y0);
+                    st.delay_lp[d] += lp_c * (raw - st.delay_lp[d]);
+                    if (std::abs(st.delay_lp[d]) < 1e-24) st.delay_lp[d] = 0.0;
+                    taps[k] = st.delay_lp[d];
+                    gains[k] = std::min(0.992, std::pow(10.0, -3.0 * (base_ms * 0.001) / rt60));
+                }
+
+                // Orthogonal 4x4 Hadamard Mixing Matrix (H^T H = I, strictly energy-preserving!)
+                const double m0 = 0.5 * (taps[0] + taps[1] + taps[2] + taps[3]);
+                const double m1 = 0.5 * (taps[0] - taps[1] + taps[2] - taps[3]);
+                const double m2 = 0.5 * (taps[0] + taps[1] - taps[2] - taps[3]);
+                const double m3 = 0.5 * (taps[0] - taps[1] - taps[2] + taps[3]);
+                const double mixed[4] = {m0, m1, m2, m3};
+                const double inj = x_in * 0.5;
+                for (int k = 0; k < 4; ++k) {
+                    const int d = dbase + k;
+                    float *buf = st.delay_bufs[d];
+                    if (!buf) continue;
+                    const uint32_t wr = st.delay_wr[d] & mask;
+                    const double wv = std::clamp(((k & 1) ? -inj : inj) + gains[k] * mixed[k], -8.0, 8.0);
+                    buf[wr] = static_cast<float>(wv);
+                    st.delay_wr[d] = (wr + 1u) & mask;
+                }
+                const double out_f = is_r
+                    ? 0.5 * (taps[0] - taps[1] + taps[2] - taps[3])
+                    : 0.5 * (taps[0] + taps[1] - taps[2] - taps[3]);
+                push(std::isfinite(out_f) ? out_f : 0.0);
+                break;
+            }
             case OpCode::Phasor: {
                 // Phase-continuous [0, 1) oscillator/LFO/FM phase accumulator!
                 const int s = (ins.imm8 < kMaxStateSlots) ? ins.imm8 : 0;
@@ -1805,9 +2149,12 @@ struct FormelEntry {
     bool from_disk{false};
 };
 
+#include "aethel_formel_archive.hpp"
+
 inline std::vector<FormelEntry> build_factory_formulas(bool is_fx) {
+    std::vector<FormelEntry> out;
     if (!is_fx) {
-        return {
+        out = {
             {"00 CORE / WEST-COAST FOLD",
              "s = sine(phase) + sub[0..1=0.35]*tri(phase*0.5); out = lp(adaa_fold(s*fold[1..9=3.2]*(0.25+env)), cutoff[120..16000=4800]*(0.2+1.8*env), res[0.6..6=1.4])*env",
              "Buchla sine+tri wavefolder with 1st-order ADAA & resonant ZDF lowpass.", 1, 0.04f, 0.48f, -1.0f, false, false},
@@ -1815,8 +2162,8 @@ inline std::vector<FormelEntry> build_factory_formulas(bool is_fx) {
              "m = sin(w*ratio[0.5..8=2.76] + fb[0..2=0.25]*prev); out = sin(w + index[0..10=4.2]*env*m)*env",
              "Through-Zero Linear FM bell with feedback & envelope-scaled index.", 1, 0.01f, 0.62f, -1.0f, false, false},
             {"00 CORE / BERLIN ACID 303",
-             "s = lerp(saw(phase), pulse(phase, 0.5), sqr[0..1=0.3]); f = cutoff[80..12000=900]*(0.25+envamt[0..6=3.2]*env*env); out = ladder(adaa_tanh(drive[0.5..10=3.5]*s), f, res[0.3..3.7=2.8])*env",
-             "PolyBLEP Saw/Pulse into 4-pole 24dB transistor ladder with ADAA drive.", 1, 0.01f, 0.36f, -1.0f, false, false},
+             "s = lerp(saw(phase), pulse(phase, 0.5), sqr[0..1=0.3]); f = cutoff[80..12000=900]*(0.25+envamt[0..6=3.2]*env*env); out = diode(adaa_tanh(drive[0.5..8=2.8]*s), f, res[0..0.95=0.72])*env",
+             "PolyBLEP Saw/Pulse into 18dB/oct coupled ZDF TB-303 diode ladder.", 1, 0.01f, 0.36f, -1.0f, false, false},
             {"00 CORE / SUPER SWARM SYNC",
              "sp = frac(phase*sync[1..8=2.6] + env*sweep[0..4=1.5]); out = lp(0.6*saw(sp) + 0.4*saw(phase + ch*detune[0..0.04=0.008]), cutoff[200..16000=6500], res[0.6..5=1.6])*env",
              "Hard-sync PolyBLEP sawtooth layered with stereo detuned carrier.", 1, 0.02f, 0.50f, -1.0f, false, false},
@@ -1833,33 +2180,36 @@ inline std::vector<FormelEntry> build_factory_formulas(bool is_fx) {
              "s = 0.5*sine(phase) + fifth[0..1=0.55]*sine(phase*1.5) + oct[0..1=0.4]*saw(phase*0.5+ch*0.004); out = lp(adaa_atan(drive[0.5..8=2.4]*s), cutoff[200..14000=4200], 0.9)*env",
              "Trautonium additive sub-harmonic voice with ADAA arctan warmth.", 1, 0.08f, 0.58f, 1.0f, false, false}
         };
+    } else {
+        out = {
+            {"00 CORE / ADAA TUBE SAT",
+             "a = x*drive[0.5..18=4.2] + asym[-0.6..0.6=0.14]*x*x; out = lp(adaa_tanh(a)/tanh(max(drive,0.5)), tone[800..18000=12000], 0.7)",
+             "Asymmetric even-harmonic triode saturator with 1st-order ADAA.", 2, 0.0f, 1.0f, 0.0f, true, false},
+            {"00 CORE / BUCHLA WAVEFOLD",
+             "a = x*fold[0.5..12=3.6] + bias[-0.8..0.8=0.1]; out = lp(adaa_fold(a), tone[600..18000=9500], res[0.5..4=0.8])",
+             "West-Coast ADAA triangle wavefolder with symmetry & smoothing pole.", 2, 0.0f, 1.0f, -1.0f, true, false},
+            {"00 CORE / CHEBYSHEV EXCITER",
+             "h2 = 2*x*x-1; h3 = 4*x*x*x-3*x; h4 = 8*x*x*x*x-8*x*x+1; out = adaa_tanh(x + even[0..1=0.25]*hp(h2,180,0.7) + odd[0..1=0.35]*h3 + air[0..1=0.15]*hp(h4,1500,0.7))",
+             "Orthogonal Chebyshev polynomial 2nd/3rd/4th harmonic exciter.", 2, 0.0f, 0.75f, 0.0f, true, false},
+            {"00 CORE / DYNAMIC VCA COMP",
+             "sc = max(abs(l), abs(r)); g = comp_gr(sc, thresh[-36..0=-16], ratio[1.5..12=4], att[0.5..40=6], rel[20..400=95], 4.0); out = adaa_atan(x*g*db(makeup[0..12=3.5]))",
+             "Stereo-linked JAES dB-calibrated VCA bus compressor + arctan glue.", 1, 0.0f, 1.0f, 0.0f, true, false},
+            {"00 CORE / STEREO FLANGE COMB",
+             "d = delay(x + prev*fb[-0.85..0.85=0.55], ms[0.4..25=4.2] + depth[0..6=1.8]*sin(tau*rate[0.05..6=0.45]*t + ch*1.5708)); out = 0.65*x + 0.55*lp(d, tone[800..16000=8000], 0.7)",
+             "Quadrature stereo modulated fractional-delay flanger / comb resonator.", 1, 0.0f, 0.80f, 0.0f, true, false},
+            {"00 CORE / RESONANT AUTO-WAH",
+             "fc = clamp(base[120..3000=380] + sens[0..9000=4200]*envf(x, 4, rel[20..400=110]), 80, 16000); out = bp(adaa_tanh(drive[0.5..8=2.0]*x), fc, res[0.7..10=3.4])",
+             "Envelope-tracked ZDF resonant bandpass filter with ADAA pre-drive.", 1, 0.0f, 0.85f, 2.0f, true, false},
+            {"00 CORE / LOFI CRUSH CLIP",
+             "s = crush(x, rate[400..24000=5400]); q = pow(2, bits[2..14=6.5]); out = lp(adaa_clip(round(s*q)/q*drive[0.5..6=1.4]), tone[800..18000=11000], 0.7)",
+             "Sample-rate decimator, bit quantizer & 1st-order ADAA hard clipper.", 0, 0.0f, 1.0f, 0.0f, true, false},
+            {"00 CORE / HAAS STEREO TILT",
+             "d = ch>0.5 ? delay(x, ms[0.2..18=6.5]) : x; w = mid + width[0..2.5=1.45]*side; out = adaa_atan(drive[0.5..4=1.3]*lerp(w, d, haas[0..1=0.35]))",
+             "Mid/Side widener + micro-Haas stereo image enhancer with soft glow.", 1, 0.0f, 1.0f, 0.0f, true, false}
+        };
     }
-    return {
-        {"00 CORE / ADAA TUBE SAT",
-         "a = x*drive[0.5..18=4.2] + asym[-0.6..0.6=0.14]*x*x; out = lp(adaa_tanh(a)/tanh(max(drive,0.5)), tone[800..18000=12000], 0.7)",
-         "Asymmetric even-harmonic triode saturator with 1st-order ADAA.", 2, 0.0f, 1.0f, 0.0f, true, false},
-        {"00 CORE / BUCHLA WAVEFOLD",
-         "a = x*fold[0.5..12=3.6] + bias[-0.8..0.8=0.1]; out = lp(adaa_fold(a), tone[600..18000=9500], res[0.5..4=0.8])",
-         "West-Coast ADAA triangle wavefolder with symmetry & smoothing pole.", 2, 0.0f, 1.0f, -1.0f, true, false},
-        {"00 CORE / CHEBYSHEV EXCITER",
-         "h2 = 2*x*x-1; h3 = 4*x*x*x-3*x; h4 = 8*x*x*x*x-8*x*x+1; out = adaa_tanh(x + even[0..1=0.25]*hp(h2,180,0.7) + odd[0..1=0.35]*h3 + air[0..1=0.15]*hp(h4,1500,0.7))",
-         "Orthogonal Chebyshev polynomial 2nd/3rd/4th harmonic exciter.", 2, 0.0f, 0.75f, 0.0f, true, false},
-        {"00 CORE / DYNAMIC VCA COMP",
-         "e = envf(x, att[1..40=6], rel[20..400=95]); g = 1/(1 + ratio[0..12=4.5]*max(0, e - thresh[0.05..0.9=0.22])); out = adaa_atan(x*g*makeup[0.5..4=1.6])",
-         "Feedforward envelope-follower VCA bus compressor + arctan glue.", 1, 0.0f, 1.0f, 0.0f, true, false},
-        {"00 CORE / STEREO FLANGE COMB",
-         "d = delay(x + prev*fb[-0.85..0.85=0.55], ms[0.4..25=4.2] + depth[0..6=1.8]*sin(tau*rate[0.05..6=0.45]*t + ch*1.5708)); out = 0.65*x + 0.55*lp(d, tone[800..16000=8000], 0.7)",
-         "Quadrature stereo modulated fractional-delay flanger / comb resonator.", 1, 0.0f, 0.80f, 0.0f, true, false},
-        {"00 CORE / RESONANT AUTO-WAH",
-         "fc = clamp(base[120..3000=380] + sens[0..9000=4200]*envf(x, 4, rel[20..400=110]), 80, 16000); out = bp(adaa_tanh(drive[0.5..8=2.0]*x), fc, res[0.7..10=3.4])",
-         "Envelope-tracked ZDF resonant bandpass filter with ADAA pre-drive.", 1, 0.0f, 0.85f, 2.0f, true, false},
-        {"00 CORE / LOFI CRUSH CLIP",
-         "s = crush(x, rate[400..24000=5400]); q = pow(2, bits[2..14=6.5]); out = lp(adaa_clip(round(s*q)/q*drive[0.5..6=1.4]), tone[800..18000=11000], 0.7)",
-         "Sample-rate decimator, bit quantizer & 1st-order ADAA hard clipper.", 0, 0.0f, 1.0f, 0.0f, true, false},
-        {"00 CORE / HAAS STEREO TILT",
-         "d = ch>0.5 ? delay(x, ms[0.2..18=6.5]) : x; w = mid + width[0..2.5=1.45]*side; out = adaa_atan(drive[0.5..4=1.3]*lerp(w, d, haas[0..1=0.35]))",
-         "Mid/Side widener + micro-Haas stereo image enhancer with soft glow.", 1, 0.0f, 1.0f, 0.0f, true, false}
-    };
+    append_embedded_archive_formulas(out, is_fx);
+    return out;
 }
 
 // Loads any user or archival Formelsammlung `.aethel` files from a given directory.

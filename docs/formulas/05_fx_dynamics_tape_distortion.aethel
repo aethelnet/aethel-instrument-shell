@@ -8,8 +8,8 @@ os=4
 aux1=0.0
 aux2=1.0
 out=0.0
-formula=e = envf(x, att[0.2..15=0.8], rel[15..400=65]); g = 1/(1 + ratio[1..20=8.0]*max(0, e - thresh[0.04..0.8=0.18])); out = adaa_tanh(x*g*makeup[0.5..5=1.8])
-notes=1967 UREI 1176 FET style ultra-fast peak limiter with aggressive high-ratio snap and output transformer tanh glue.
+formula=sc = max(abs(l), abs(r)); g = comp_gr(sc, thresh[-42..-2=-18], ratio[2..20=8], att[0.08..5=0.4], rel[20..400=65], 1.5); out = adaa_tanh(x*g*db(makeup[0..18=6]))
+notes=1967 UREI 1176 FET style stereo-linked dB-calibrated peak limiter with ultra-fast snap and ADAA output transformer.
 ---
 cat=05 DYN
 name=LA-2A OPTICAL LEVELER
@@ -18,8 +18,8 @@ os=2
 aux1=0.0
 aux2=1.0
 out=0.0
-formula=e1 = envf(x, 12, 90); e2 = envf(x, 18, rel[180..1800=680]); opt = 0.45*e1 + 0.55*e2; g = 1/(1 + peak_red[0.5..10=3.5]*max(0, opt - thresh[0.04..0.8=0.16])); out = adaa_atan(x*g*gain[0.5..4=1.55])
-notes=1965 Teletronix LA-2A T4B electro-optical cell: dual-stage program-dependent release into smooth triode glow.
+formula=sc = max(abs(l), abs(r)); g1 = comp_gr(sc, thresh[-42..-2=-18], ratio[1.8..8=3.8], 10, 85, 12); g2 = comp_gr(sc, thresh, ratio, 22, rel[220..1800=680], 12); out = adaa_atan(x*(0.45*g1 + 0.55*g2)*db(gain[0..18=5]))
+notes=1965 Teletronix LA-2A T4B stereo-linked optical cell: dual-stage program-dependent release with 12dB soft knee.
 ---
 cat=05 DYN
 name=SSL G-BUS GLUE COMP
@@ -28,8 +28,8 @@ os=2
 aux1=0.0
 aux2=1.0
 out=0.0
-formula=sc = hp(x, sc_hpf[20..260=95], 0.7); e = envf(sc, att[1..40=10], rel[30..600=120]); g = 1/(1 + ratio[1..10=4.0]*max(0, e - thresh[0.05..0.85=0.22])); out = adaa_atan(x*g*makeup[0.5..4=1.45])
-notes=1980s SSL 4000G VCA mix-bus glue compressor with 95Hz sidechain HPF so kicks stay massive and punchy.
+formula=sc = max(abs(hp(l, sc_hpf[20..260=95], 0.7)), abs(hp(r, sc_hpf, 0.7))); g = comp_gr(sc, thresh[-36..0=-16], ratio[1.5..10=4], att[0.3..30=10], rel[40..600=120], 6.0); out = adaa_atan(x*g*db(makeup[0..12=3.5]))
+notes=1980s SSL 4000G stereo-linked VCA bus compressor: exact dB transfer curve + 95Hz sidechain HPF for massive kicks.
 ---
 cat=05 DYN
 name=TRANSIENT SHAPER DUAL
@@ -62,14 +62,14 @@ formula=c = ceil[0.2..1.0=0.85]; a = x*drive[0.5..8=1.8]/c; soft = adaa_tanh(a);
 notes=8x Polyphase + 1st-order ADAA mastering clipper morphing seamlessly between transparent hard ceiling and soft knee.
 ---
 cat=05 DYN
-name=STUDER A800 TAPE SAT
+name=STUDER A800 TAPE HYST
 kind=fx
 os=4
 aux1=0.0
 aux2=1.0
 out=0.0
-formula=hb = peak(x, 82, 0.9, bump[0..6=2.2]); d = hb*drive[0.5..12=2.8] + bias[-0.4..0.4=0.07] + hyst[0..0.4=0.16]*z1(hb); out = lp(adaa_tanh(d)/tanh(max(drive, 0.5)), tone[3000..18000=11500], 0.72)
-notes=2-inch analog master tape: 82Hz head bump, 1-sample magnetic hysteresis feedback, biased ADAA tanh & high roll-off.
+formula=hb = peak(x, 82, 0.9, bump[0..6=2.2]); mag = hyst(hb, drive[0.3..8=2.2], sat[0.1..1=0.65], width[0.05..1=0.55]); out = lp(dc(mag), tone[3000..18000=12500], 0.72)
+notes=2-inch analog master tape: 82Hz head bump + true Jiles-Atherton RK2 magnetic hysteresis ODE (real B-H loop!) & HF rolloff.
 ---
 cat=05 DYN
 name=CLASS-A TRIODE TUBE

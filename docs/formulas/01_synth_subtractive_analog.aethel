@@ -8,8 +8,8 @@ os=2
 aux1=0.02
 aux2=0.45
 out=-1.5
-formula=d = detune[0..0.025=0.007]; o = 0.42*saw(phase) + 0.34*saw(phase*(1+d)+0.23) + sub[0..1=0.45]*sqr(phase*0.5); fc = cutoff[60..14000=1400]*(0.25 + envamt[0..6=2.6]*env); a = adaa_tanh(drive[0.5..8=2.4]*o); out = lp(lp(a, fc, res[0.6..6=1.6]), fc, 0.85)*env
-notes=1970 Minimoog Model D: 3-oscillator detuned saw+sub into saturated 24dB dual-stage ZDF ladder.
+formula=d = detune[0..0.025=0.007]; o = 0.42*saw(phase) + 0.34*saw(phase*(1+d)+0.23) + sub[0..1=0.45]*sqr(phase*0.5); fc = cutoff[60..14000=1400]*(0.25 + envamt[0..6=2.6]*env); a = adaa_tanh(drive[0.5..8=2.2]*o); out = ladder(a, fc, res[0..3.6=1.6])*env
+notes=1970 Minimoog Model D: 3-oscillator detuned saw+sub into authentic 4-pole 24dB/oct TPT transistor ladder.
 ---
 cat=01 SUB
 name=TB-303 ACID SQUELCH
@@ -17,9 +17,9 @@ kind=synth
 os=2
 aux1=0.01
 aux2=0.30
-out=-6.0
-formula=o = lerp(saw(phase), pulse(phase, 0.5), wave[0..1=0.18]); fc = cutoff[70..9000=460]*(0.22 + envmod[0..10=5.5]*pow(env, 2.2)); a = adaa_tanh(accent[0.6..10=3.4]*o); out = lp(lp(a, fc, res[0.8..9=4.8]), fc*1.12, 1.1)*env
-notes=1981 Roland TB-303: sharp exponential filter envelope driving resonant 18/24dB diode-style acid filter.
+out=-4.0
+formula=o = lerp(saw(phase), pulse(phase, 0.5), wave[0..1=0.18]); fc = cutoff[70..9000=460]*(0.22 + envmod[0..10=5.5]*pow(env, 2.2)); a = adaa_tanh(accent[0.6..8=2.8]*o); out = diode(a, fc, res[0..0.95=0.72])*env
+notes=1981 Roland TB-303: sharp exponential envelope driving authentic 18dB/oct coupled ZDF diode ladder acid squelch.
 ---
 cat=01 SUB
 name=JUNO-106 PWM CHORUS
@@ -77,9 +77,9 @@ kind=synth
 os=2
 aux1=0.02
 aux2=0.44
-out=-6.0
-formula=o = 0.6*saw(phase) + 0.4*sqr(phase*oct[0.5..2=0.5]) + grit[0..0.35=0.08]*noise(); h = hp(o, hpf[30..2400=95], 1.8); fc = cutoff[100..12000=1300]*(0.25+env*2.5); out = lp(adaa_clip(drive[0.8..9=3.2]*h), fc, res[0.8..10=4.2])*env
-notes=1978 Korg MS-20: dual resonant HP+LP Sallen-Key character with aggressive ADAA clipping in the resonance path.
+out=-4.0
+formula=o = 0.6*saw(phase) + 0.4*sqr(phase*oct[0.5..2=0.5]) + grit[0..0.35=0.08]*noise(); h = hp(o, hpf[30..2400=95], 1.4); fc = cutoff[100..12000=1300]*(0.25+env*2.5); out = sallen_key(h*drive[0.6..5=2.0], fc, res[0..1.98=1.55])*env
+notes=1978 Korg MS-20: authentic Korg35 ZDF Sallen-Key filter with asymmetric silicon diode clipping in the resonance path.
 ---
 cat=01 SUB
 name=ARP ODYSSEY RING LEAD

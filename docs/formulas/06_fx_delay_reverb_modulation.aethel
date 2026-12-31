@@ -32,24 +32,44 @@ formula=tm = ms[35..190=92] + ch*8.0 + 0.6*sin(tau*1.8*t); d = delay(adaa_tanh(d
 notes=1950s Sun Studio single-head tape slapback echo for vocals, guitars and snare depth.
 ---
 cat=06 SPACE
-name=SCHROEDER DARK HALL
+name=LEXICON HADAMARD FDN HALL
 kind=fx
 os=1
 aux1=0.0
 aux2=0.38
 out=0.0
-formula=sz = size[0.5..2.2=1.15]; fb = decay[0.3..0.94=0.82]; dp = damp[800..12000=3400]; s = 0.25*(comb(x, 29.7*sz+ch*1.7, fb, dp) + comb(x, 37.1*sz+ch*2.3, fb, dp) + comb(x, 41.1*sz+ch*1.1, fb, dp) + comb(x, 43.7*sz+ch*2.9, fb, dp)); d = apf(apf(s, 5.1*sz, 0.7), 1.7*sz, 0.7); out = hp(d, 110, 0.7)
-notes=1962 Manfred Schroeder canonical reverb: 4 prime-ratio damped parallel comb filters into 2 series allpass diffusers.
+formula=pre = delay(x, pre_ms[1..80=18]); dif = apf(apf(apf(apf(pre, 4.7, 0.68), 9.1, 0.65), 13.7, 0.62), 19.3, 0.58); out = hp(fdn4(dif, size[0.4..2.2=1.25], rt60[0.4..14=3.2], damp[800..14000=4600], mod[0..2=0.75]), 110, 0.7)
+notes=Lexicon 480 / Jot canonical hall: 4-stage allpass diffuser into RT60-calibrated 4x4 orthogonal Hadamard modulated FDN.
 ---
 cat=06 SPACE
-name=METALLIC STUDIO PLATE
+name=EMT-140 DATTORRO PLATE
 kind=fx
 os=1
 aux1=0.0
 aux2=0.36
 out=0.0
-formula=pre = delay(x, pre_ms[1..80=14]); dif = apf(apf(pre, 4.3, 0.68), 11.7, 0.65); fb = decay[0.3..0.94=0.80]; dp = damp[1800..16000=7800]; out = 0.34*(comb(dif, 21.3+ch*1.3, fb, dp) + comb(dif, 28.9+ch*2.1, fb, dp) + comb(dif, 35.7+ch*0.9, fb, dp))
-notes=EMT-140 inspired bright studio plate reverb: pre-delay + dense input allpass diffusion into bright stereo combs.
+formula=pre = delay(hp(x, 140, 0.7), pre_ms[1..60=12]); dif = apf(apf(apf(pre, 3.1, 0.72), 6.7, 0.70), 11.3, 0.66); out = fdn4(dif, size[0.35..1.8=0.82], rt60[0.3..10=2.4], damp[2000..16000=9200], mod[0..2=0.55])
+notes=EMT-140 / Dattorro bright studio plate: dense 3-stage input diffusion into crisp high-density Hadamard modulated tank.
+---
+cat=06 SPACE
+name=EVENTIDE H3000 MICRO-PITCH
+kind=fx
+os=1
+aux1=0.0
+aux2=0.50
+out=0.0
+formula=c = cents[1..45=9.5]*0.01; pl = delay(pitch(l, c, win[16..65=32]), ms_l[2..35=9]); pr = delay(pitch(r, -c, win), ms_r[2..35=15]); out_l = lp(pl, tone[2000..16000=11000], 0.7); out_r = lp(pr, tone, 0.7)
+notes=1988 Eventide H3000 micro-pitch stereo widener: +9.5/-9.5 cent dual-window pitchshift + staggered L/R Haas delays.
+---
+cat=06 SPACE
+name=SHIMMER FDN CATHEDRAL
+kind=fx
+os=1
+aux1=0.0
+aux2=0.45
+out=0.0
+formula=dif = apf(apf(hp(x, 140, 0.7), 5.3, 0.68), 11.9, 0.64); sh = pitch(dif + prev*0.28, semi[-12..24=12], 45); out = fdn4(lerp(dif, sh, shimmer[0..0.85=0.45]), size[0.6..2.2=1.35], rt60[1..18=6.5], damp[1200..14000=6800], mod[0..2=0.95])
+notes=Brian Eno / Valhalla style shimmer cathedral: +12 ST Hann-window pitchshift woven into a 4x4 Hadamard FDN tank.
 ---
 cat=06 SPACE
 name=CONCRETE BUNKER ROOM
