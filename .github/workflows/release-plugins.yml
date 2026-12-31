@@ -342,10 +342,13 @@ jobs:
           retention-days: 30
 
       - name: Sync Paid Flagships (Win + Linux) to Aethel Vault (Auto-Updates Gumroad Buyers!)
-        if: ${{ secrets.AETHEL_VAULT_UPLOAD_KEY != '' }}
         env:
           AETHEL_VAULT_UPLOAD_KEY: ${{ secrets.AETHEL_VAULT_UPLOAD_KEY }}
         run: |
+          if [ -z "${AETHEL_VAULT_UPLOAD_KEY:-}" ]; then
+            echo "AETHEL_VAULT_UPLOAD_KEY not set — skipping Vault sync."
+            exit 0
+          fi
           shopt -s nullglob
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
           for slug in Aethel-ZERFALL Aethel-ODE-COMP Aethel-KOERPER; do
@@ -393,10 +396,13 @@ jobs:
           gh release upload "$TAG" mac-public/*.zip --repo "${{ github.repository }}" --clobber
 
       - name: Sync Paid Flagships (macOS Universal) to Aethel Vault & Repack All-Platforms
-        if: ${{ secrets.AETHEL_VAULT_UPLOAD_KEY != '' }}
         env:
           AETHEL_VAULT_UPLOAD_KEY: ${{ secrets.AETHEL_VAULT_UPLOAD_KEY }}
         run: |
+          if [ -z "${AETHEL_VAULT_UPLOAD_KEY:-}" ]; then
+            echo "AETHEL_VAULT_UPLOAD_KEY not set — skipping macOS Vault sync."
+            exit 0
+          fi
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
           for slug in Aethel-ZERFALL Aethel-ODE-COMP Aethel-KOERPER; do
             f="mac-artifacts/${slug}-macOS-Universal.zip"
