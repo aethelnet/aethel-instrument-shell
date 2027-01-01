@@ -65,7 +65,7 @@ jobs:
             cp "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
             cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
             cat <<EOF > "$STAGE/README_INSTALL.txt"
-          ${prod} v1.3 — Linux x64 (VST3 / CLAP / LV2)
+          ${prod} v2.0 — Linux x64 (VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -149,7 +149,7 @@ jobs:
             $lv2 = Get-ChildItem -Path "build-win-plugins\plugins\assets" -Recurse -Directory -Filter $p.lv2 | Select-Object -First 1
             Copy-Item -Recurse $lv2.FullName "$stage\LV2\"
             @"
-          $($p.prod) v1.3 — Windows x64 (VST3 / CLAP / LV2)
+          $($p.prod) v2.0 — Windows x64 (VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -243,7 +243,7 @@ jobs:
             [ -e "$ASSETS/${prod}.clap" ]      && cp -r "$ASSETS/${prod}.clap" "$STAGE/CLAP/"
             [ -e "$ASSETS/${lv2}" ]            && cp -r "$ASSETS/${lv2}" "$STAGE/LV2/"
             cat <<EOF > "$STAGE/README_INSTALL.txt"
-          ${prod} v1.3 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
+          ${prod} v2.0 — macOS Universal arm64 + Intel (AUv2 / VST3 / CLAP / LV2)
           by Aethel Audio (Berlin)
 
           INSTALL:
@@ -320,15 +320,15 @@ jobs:
           fi
           gh release create "$TAG" public-release/*.zip \
             --repo "${{ github.repository }}" \
-            --title "Aethel Lab Free Suite $TAG — X01 Aethel FORMEL & FORMEL FX + 7 Berlin DSP Plugins" \
-            --notes "Free & DRM-free release ($TAG) for Windows x64 & Linux x64 (VST3 / CLAP / LV2, plus macOS Universal AUv2/VST3/CLAP/LV2 attached asynchronously).
+            --title "Aethel Lab Free Suite $TAG — X01 Aethel FORMEL v2.0 (115 Canonical DSP Formulas) + 7 Berlin Plugins" \
+            --notes "Free & DRM-free release ($TAG) for Windows x64, Linux x64, and macOS Universal (AUv2 / VST3 / CLAP / LV2 — macOS binaries attach automatically ~3 min after Win/Linux).
 
-          NEW IN $TAG: Faust .dsp Block-Diagram Transpiler + Live Browser WASM Demo (https://audio.aethelburg.network/)!
-          - X01 Aethel FORMEL (8-Voice Polyphonic Math Synth) & Aethel FORMEL FX (Stereo Math DSP Effect) — 100% Free!
-          - Type or edit equations in real time with ADAA & 1x/2x/4x/8x Polyphase Halfband anti-aliasing and auto-mapped Braun precision dials.
-          - Modular FLOW view: auto-parses equations into a visual signal-flow rack with 3-state spatial routing (< / > slides serial A->B through true parallel A||B to B->A), unified contextual [SWAP] & [+ ADD] stage splicer, [BYP], and [RM].
-          - 5-Format DSP Patch Importer: Faust (.dsp), Pure Data (.pd), Max/MSP & gen~ (.maxpat / .gendsp), SuperCollider (.scd), and Csound (.csd / .orc). Supports Faust block-diagram algebra (:, ,, <:, :>, ~, par/sum/seq, with { ... }, stdfaust.lib) with auto-mapped hslider/vslider/nentry controls, plus raw code/JSON paste, file-path/URI copy-paste, and drag-and-drop (auto-saves a copy into formulas/imports/).
-          - Bundled Formelsammlung inside both FORMEL ZIPs: 106+ open .aethel formulas, FORMEL_DSL.md, AGENTS.md, and 8 starter Faust/Pd/Max/SC/Csound import patches.
+          NEW IN $TAG (FORMEL v2.0):
+          - 115 Embedded Canonical Textbook DSP Formulas (56 Synth + 59 FX) compiled straight into every binary — zero external pack setup needed, with full deterministic laboratory metrology in docs/FORMEL_METROLOGY_REPORT.md.
+          - 6 New Canonical DSP Primitives: TB-303 18dB/oct ZDF Diode Ladder (diode), Korg MS-20 Korg35 ZDF Sallen-Key (sallen_key), Chowdhury Jiles-Atherton Magnetic Tape Hysteresis RK2 ODE (hyst), JAES 2012 Stereo-Linked Soft-Knee Dynamics (comp_gr), 4x4 Hadamard Modulated Jot FDN Reverb (fdn4), and Eventide-style Dual-Tap Hann Micro-Pitch Shifter (pitch).
+          - Instant Live Search Bar & Keyboard Navigation in both the Preset Dropdown and FLOW Component Picker (type 'ms 20', '303', 'tape', 'fdn', '1176', arrows + Enter, Esc to clear/close, plus live total preset counter).
+          - Upgraded FLOW Rack & 5-Format Patch Importer: Faust (.dsp), Pure Data (.pd), Max/MSP & gen~ (.maxpat / .gendsp), SuperCollider (.scd), and Csound (.csd / .orc) — now mapping Faust ve.diodeladder, ve.korg35LPF, reverbs, and stereo compressors directly to FORMEL's native canonical primitives.
+          - Live Browser WASM Studio: https://audio.aethelburg.network/
 
           ALSO INCLUDED (9 Free Plugins Total):
           Aethel FORMEL, Aethel FORMEL FX, Aethel PREP, Aethel TRANSIENT, Aethel METER, Aethel GLASS FM, Aethel KARPLUS, Aethel Liquid ODE, and Aethel RESONANZ." \

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(aethel_instrument_shell VERSION 1.0.0 LANGUAGES C CXX)
+project(aethel_instrument_shell VERSION 2.0.0 LANGUAGES C CXX)
 
 if (APPLE)
     enable_language(OBJCXX)

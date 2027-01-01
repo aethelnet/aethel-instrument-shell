@@ -32,21 +32,21 @@ Copy the `Formelsammlung/` folder from the ZIP into your OS formulas directory a
 
 ## Complete 12-Plugin Catalog (`AUv2 / VST3 / CLAP / LV2`)
 
-### 9 Free Plugins (`Aethel Lab Free Suite v1.3.4` — Zero DRM · Zero Login)
+### 9 Free Plugins (`Aethel Lab Free Suite v2.0.0` — Zero DRM · Zero Login)
 
 | Catalog | Plugin | Function | Links |
 | :--- | :--- | :--- | :--- |
-| **`X01`** | **Aethel FORMEL** *(Free!)* | 8-voice polyphonic real-time math DSP synth, modular `FLOW` rack with spatial parallel routing, 4-format patch importer (Pd / Max `gen~` / SC / Csound), ADAA & 8× oversampling | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [54s Demo](https://youtu.be/Ut_byCpF5t8) · [DSL Docs](docs/formulas/FORMEL_DSL.md) |
-| **`X01-FX`** | **Aethel FORMEL FX** *(Free!)* | Stereo real-time math DSP audio effect with identical `FLOW` rack, stage splicer, 4-format importer, BPM/beat sync, ADAA & 8× oversampling | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [51s Demo](https://youtu.be/7dtqrJelPDg) · [Formulas](docs/formulas/) |
-| **`P05`** | **Aethel PREP** | 0-latency 6-stage surgical track-prep & mix repair console (Sub HPF + Side Bass Mono-Maker, Dynamic Mud & Harshness, Tilt/Air, ODE Leveler, C² Safe Clip) | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [Gumroad `$0+`](https://aethelnet.gumroad.com/l/aethel-prep) · [20s Demo](https://youtu.be/KixLQSKrtsI) |
-| **`P07`** | **Aethel TRANSIENT** | 0-latency dual-slope transient shaper with 24 dB/oct LR4 phase-coherent Sub-Anchor | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [20s Demo](https://youtu.be/1PqTb9wbN-k) |
-| **`S02`** | **Aethel GLASS FM** | 8-voice Through-Zero Linear FM & Phase-Distortion synth (`< 0.7 cents` pitch lock) + harmonic ratio detents & wavefolder | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [20s Demo](https://youtu.be/NP7UjQuqwBw) |
-| **`S01`** | **Aethel KARPLUS** | 8-voice physical-modeling waveguide string synth (`Plucked`, `Mallet`, `Metallic`, `Helmholtz Bowed`) | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [20s Demo](https://youtu.be/EPjb5j5Tk8U) |
-| **`P04`** | **Aethel METER** | Calibrated ITU-R BS.1770-4 gated LUFS, 4× polyphase True Peak ISP, tilted 1024-pt FFT, 45° M/S Vectorscope & 1-click Mono Check | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) |
-| **`P01`** | **Aethel Liquid ODE** | Continuous-time Tustin ODE multimode filter & Buchla 292 CdS Vactrol Low-Pass Gate | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) · [Demo](https://youtu.be/JTcKRNnZ8_0) |
-| **`P02`** | **Aethel RESONANZ** | 4-tap modal comb resonator, 4-voice poly MIDI chord lock & reverse grain cloud | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4) |
+| **`X01`** | **Aethel FORMEL** *(Free!)* | 8-voice polyphonic real-time math DSP synth, 56 embedded formulas with instant live search, modular `FLOW` rack with spatial parallel routing, 5-format patch importer (Pd / Max `gen~` / Faust / SC / Csound), ADAA & 8× oversampling | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0) · [54s Demo](https://youtu.be/Ut_byCpF5t8) · [DSL Docs](docs/formulas/FORMEL_DSL.md) |
+| **`X01-FX`** | **Aethel FORMEL FX** *(Free!)* | Stereo real-time math DSP audio effect, 59 embedded formulas with instant live search, `FLOW` rack, stage splicer, 5-format importer, BPM/beat sync, ADAA & 8× oversampling | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0) · [51s Demo](https://youtu.be/7dtqrJelPDg) · [Formulas](docs/formulas/) |
+| **`P05`** | **Aethel PREP** | 0-latency 6-stage surgical track-prep & mix repair console (Sub HPF + Side Bass Mono-Maker, Dynamic Mud & Harshness, Tilt/Air, ODE Leveler, C² Safe Clip) | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0) · [Gumroad `$0+`](https://aethelnet.gumroad.com/l/aethel-prep) · [20s Demo](https://youtu.be/KixLQSKrtsI) |
+| **`P07`** | **Aethel TRANSIENT** | 0-latency dual-slope transient shaper with 24 dB/oct LR4 phase-coherent Sub-Anchor | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0) · [20s Demo](https://youtu.be/1PqTb9wbN-k) |
+| **`S02`** | **Aethel GLASS FM** | 8-voice Through-Zero Linear FM & Phase-Distortion synth (`< 0.7 cents` pitch lock) + harmonic ratio detents & wavefolder | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0) · [20s Demo](https://youtu.be/NP7UjQuqwBw) |
+| **`S01`** | **Aethel KARPLUS** | 8-voice physical-modeling waveguide string synth (`Plucked`, `Mallet`, `Metallic`, `Helmholtz Bowed`) | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0) · [20s Demo](https://youtu.be/EPjb5j5Tk8U) |
+| **`P04`** | **Aethel METER** | Calibrated ITU-R BS.1770-4 gated LUFS, 4× polyphase True Peak ISP, tilted 1024-pt FFT, 45° M/S Vectorscope & 1-click Mono Check | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0) |
+| **`P01`** | **Aethel Liquid ODE** | Continuous-time Tustin ODE multimode filter & Buchla 292 CdS Vactrol Low-Pass Gate | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0) · [Demo](https://youtu.be/JTcKRNnZ8_0) |
+| **`P02`** | **Aethel RESONANZ** | 4-tap modal comb resonator, 4-voice poly MIDI chord lock & reverse grain cloud | [GitHub Release](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0) |
 
-- **Download All 9 Free Plugins in One ZIP (Zero Login):** [GitHub Release `plugin-v1.3.4`](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v1.3.4)
+- **Download All 9 Free Plugins in One ZIP (Zero Login):** [GitHub Release `plugin-v2.0.0`](https://github.com/aethelnet/aethel-instrument-shell/releases/tag/plugin-v2.0.0)
 
 ---
 

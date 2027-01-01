@@ -227,8 +227,8 @@ int main() {
             // Verify 1-Click Component Swapper full closed-loop cycles across Filter, Shaper, Osc & Delay!
             std::string cur = "osc = saw(ph(freq)); flt = ladder(osc, cutoff[80..11000=1200], res[0.2..3.6=1.4]); sat = adaa_tanh(flt * drive[0.5..6=2]); dly = delay(sat, ms[10..200=65]); out = dly * env";
             std::array<std::string, 6> sw_v = {"cutoff", "res", "drive", "ms", "", ""};
-            // 1. Cycle Filter 5 times -> lands right back on ladder(...) with ranges preserved!
-            for (int step = 0; step < 5; ++step) {
+            // 1. Cycle Filter 7 times (v2.0: ladder->diode->sallen_key->lp->bp->hp->notch->ladder) with ranges preserved!
+            for (int step = 0; step < 7; ++step) {
                 auto g = aethel_ui::modules::FormulaTopologyExtractor::extract(cur, false, sw_v);
                 assert(g.nodes[1].swappable);
                 std::string nxt, lbl;
@@ -237,9 +237,10 @@ int main() {
                 assert(nxt.find("cutoff[80..11000=1200]") != std::string::npos);
                 cur = nxt;
             }
-            assert(cur.find("ladder(osc, cutoff[80..11000=1200], res[0.2..3.6=1.4])") != std::string::npos);
-            // 2. Cycle Shaper 5 times -> lands right back on adaa_tanh(...)!
-            for (int step = 0; step < 5; ++step) {
+            assert(cur.find("ladder(osc, cutoff[80..11000=1200], ") != std::string::npos);
+            assert(cur.find("res[0.2..3.6=1.4]") != std::string::npos);
+            // 2. Cycle Shaper 6 times (v2.0: adaa_tanh->hyst->adaa_fold->softclip->crush->slew->adaa_tanh)!
+            for (int step = 0; step < 6; ++step) {
                 auto g = aethel_ui::modules::FormulaTopologyExtractor::extract(cur, false, sw_v);
                 assert(g.nodes[2].swappable);
                 std::string nxt, lbl;
@@ -247,8 +248,8 @@ int main() {
                 cur = nxt;
             }
             assert(cur.find("adaa_tanh(") != std::string::npos);
-            // 3. Cycle TimeFx 3 times -> delay -> comb -> apf -> delay!
-            for (int step = 0; step < 3; ++step) {
+            // 3. Cycle TimeFx 5 times (v2.0: delay->comb->apf->fdn4->pitch->delay)!
+            for (int step = 0; step < 5; ++step) {
                 auto g = aethel_ui::modules::FormulaTopologyExtractor::extract(cur, false, sw_v);
                 assert(g.nodes[3].swappable);
                 std::string nxt, lbl;
@@ -511,8 +512,8 @@ int main() {
             scb.send_param = [&](UiParamEvent::Type, uint32_t, double v) { p0 = v; };
             scb.on_preset_loaded = [&](int idx) { loaded_idx = idx; };
 
-            CadUi sui(sspec, scb);
-            sui.resize(900, 560);
+            AethelCadUi sui(sspec, scb);
+            sui.set_viewport_size(900, 560);
             sui.set_preset_menu_open(true);
             // Type "ms 20" (space-separated tokens must match "MS-20 SCREAM SALLEN")
             for (char ch : std::string("ms 20")) {
