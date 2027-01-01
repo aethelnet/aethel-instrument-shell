@@ -3127,7 +3127,8 @@ public:
                                      float att01, float dec01, float out_gain_db,
                                      int os_mode,
                                      float &out_l, float &out_r,
-                                     float &safety_gr_db) noexcept {
+                                     float &safety_gr_db,
+                                     float ext_l = 0.0f, float ext_r = 0.0f) noexcept {
         const float out_g = std::pow(10.0f, std::clamp(out_gain_db, -24.0f, 12.0f) * 0.05f);
         const int os_m    = std::clamp(os_mode, 0, 3);
         if (os_m != m_last_os_mode) {
@@ -3193,6 +3194,9 @@ public:
                 }
 
                 VmInputs vi{};
+                vi.in_l  = static_cast<double>(ext_l);
+                vi.in_r  = static_cast<double>(ext_r);
+                vi.x     = 0.5 * (vi.in_l + vi.in_r);
                 vi.phase = v.phase;
                 vi.freq  = freq;
                 vi.t     = v.t;
