@@ -232,7 +232,16 @@ public:
         if (persist) PresetStore::save_theme_pref(m_spec.catalog_id, m_light_theme);
     }
     [[nodiscard]] bool preset_menu_open() const noexcept { return m_preset_menu_open; }
-    void set_preset_menu_open(bool open) noexcept { m_preset_menu_open = open; if (open) m_picker_open = false; }
+    void set_preset_menu_open(bool open) noexcept {
+        m_preset_menu_open = open;
+        if (open) {
+            m_picker_open = false;
+            m_preset_search.clear();
+            m_preset_hl = -1;
+        }
+    }
+    [[nodiscard]] const std::string &preset_search_query() const noexcept { return m_preset_search; }
+    [[nodiscard]] const std::string &picker_search_query() const noexcept { return m_picker_search; }
     [[nodiscard]] bool picker_menu_open() const noexcept { return m_picker_open; }
     void close_picker_menu() noexcept { m_picker_open = false; }
     void open_picker_menu(std::string header,
@@ -246,6 +255,8 @@ public:
         m_picker_on_pick = std::move(on_pick);
         m_picker_anchor = anchor;
         m_picker_scroll = 0;
+        m_picker_search.clear();
+        m_picker_hl = -1;
         m_picker_cat = std::move(initial_cat);
         // Validate initial category exists; fall back to ALL if empty/missing
         if (!m_picker_cat.empty() && m_picker_cat != "ALL") {
@@ -278,9 +289,124 @@ public:
     }
 
     bool on_key_down(uint32_t key_code, char ascii_ch, bool ctrl, bool shift) {
-        if (key_code == Key_Escape) {
-            if (m_picker_open) { m_picker_open = false; return true; }
-            if (m_preset_menu_open) { m_preset_menu_open = false; return true; }
+        if (m_picker_open) {
+            if (key_code == Key_Escape) {
+                if (!m_picker_search.empty()) {
+                    m_picker_search.clear();
+                    m_picker_scroll = 0;
+                    m_picker_hl = -1;
+                } else {
+                    m_picker_open = false;
+                }
+                return true;
+            }
+            if (has_picker_search()) {
+                if (key_code == Key_Backspace) {
+                    if (ctrl) m_picker_search.clear();
+                    else if (!m_picker_search.empty()) m_picker_search.pop_back();
+                    m_picker_scroll = 0;
+                    m_picker_hl = m_picker_search.empty() ? -1 : 0;
+                    return true;
+                }
+                if (ctrl && (ascii_ch == 'u' || ascii_ch == 'l')) {
+                    m_picker_search.clear();
+                    m_picker_scroll = 0;
+                    m_picker_hl = -1;
+                    return true;
+                }
+                if (!ctrl && ascii_ch >= 32 && ascii_ch <= 126) {
+                    if (m_picker_search.size() < 32u) {
+                        m_picker_search.push_back(ascii_ch);
+                        if (!m_picker_cat.empty() && filtered_picker_indices().empty()) {
+                            m_picker_cat.clear();
+                        }
+                        m_picker_scroll = 0;
+                        m_picker_hl = 0;
+                    }
+                    return true;
+                }
+            }
+            const auto filtered = filtered_picker_indices();
+            const int total = static_cast<int>(filtered.size());
+            if (key_code == Key_Down && total > 0) {
+                m_picker_hl = (m_picker_hl < 0) ? 0 : std::min(total - 1, m_picker_hl + 1);
+                const int max_vis = std::max(1, picker_menu_max_visible());
+                if (m_picker_hl >= m_picker_scroll + max_vis) m_picker_scroll = m_picker_hl - max_vis + 1;
+                return true;
+            }
+            if (key_code == Key_Up && total > 0) {
+                m_picker_hl = (m_picker_hl <= 0) ? 0 : (m_picker_hl - 1);
+                if (m_picker_hl < m_picker_scroll) m_picker_scroll = m_picker_hl;
+                return true;
+            }
+            if (key_code == Key_Return && total > 0) {
+                const int pick_fidx = (m_picker_hl >= 0 && m_picker_hl < total) ? m_picker_hl : 0;
+                const int orig_idx = filtered[static_cast<size_t>(pick_fidx)];
+                const PickerItem picked = m_picker_items[static_cast<size_t>(orig_idx)];
+                auto cb = m_picker_on_pick;
+                m_picker_open = false;
+                if (cb) cb(orig_idx, picked);
+                return true;
+            }
+            return true;
+        }
+        if (m_preset_menu_open) {
+            if (key_code == Key_Escape) {
+                if (!m_preset_search.empty()) {
+                    m_preset_search.clear();
+                    m_preset_scroll = 0;
+                    m_preset_hl = -1;
+                } else {
+                    m_preset_menu_open = false;
+                }
+                return true;
+            }
+            if (has_preset_search()) {
+                if (key_code == Key_Backspace) {
+                    if (ctrl) m_preset_search.clear();
+                    else if (!m_preset_search.empty()) m_preset_search.pop_back();
+                    m_preset_scroll = 0;
+                    m_preset_hl = m_preset_search.empty() ? -1 : 0;
+                    return true;
+                }
+                if (ctrl && (ascii_ch == 'u' || ascii_ch == 'l')) {
+                    m_preset_search.clear();
+                    m_preset_scroll = 0;
+                    m_preset_hl = -1;
+                    return true;
+                }
+                if (!ctrl && ascii_ch >= 32 && ascii_ch <= 126) {
+                    if (m_preset_search.size() < 32u) {
+                        m_preset_search.push_back(ascii_ch);
+                        if (!m_preset_cat_filter.empty() && filtered_preset_indices().empty()) {
+                            m_preset_cat_filter.clear();
+                        }
+                        m_preset_scroll = 0;
+                        m_preset_hl = 0;
+                    }
+                    return true;
+                }
+            }
+            const auto filtered = filtered_preset_indices();
+            const int total = static_cast<int>(filtered.size());
+            if (key_code == Key_Down && total > 0) {
+                m_preset_hl = (m_preset_hl < 0) ? 0 : std::min(total - 1, m_preset_hl + 1);
+                const int max_vis = std::max(1, preset_menu_max_visible());
+                if (m_preset_hl >= m_preset_scroll + max_vis) m_preset_scroll = m_preset_hl - max_vis + 1;
+                return true;
+            }
+            if (key_code == Key_Up && total > 0) {
+                m_preset_hl = (m_preset_hl <= 0) ? 0 : (m_preset_hl - 1);
+                if (m_preset_hl < m_preset_scroll) m_preset_scroll = m_preset_hl;
+                return true;
+            }
+            if (key_code == Key_Return && total > 0) {
+                const int pick_fidx = (m_preset_hl >= 0 && m_preset_hl < total) ? m_preset_hl : 0;
+                apply_preset(filtered[static_cast<size_t>(pick_fidx)]);
+                m_preset_menu_open = false;
+                return true;
+            }
+            return true;
         }
         if (m_cb.on_key_down) {
             return m_cb.on_key_down(key_code, ascii_ch, ctrl, shift);
@@ -865,8 +991,46 @@ private:
         }
     }
 
+    static bool matches_search_query(const std::string &haystack, const std::string &query) {
+        if (query.empty()) return true;
+        std::string hay_lo;
+        std::string hay_compact;
+        hay_lo.reserve(haystack.size());
+        hay_compact.reserve(haystack.size());
+        for (unsigned char ch : haystack) {
+            const char lc = static_cast<char>(std::tolower(ch));
+            hay_lo.push_back(lc);
+            if (std::isalnum(ch)) hay_compact.push_back(lc);
+        }
+        size_t pos = 0;
+        while (pos < query.size()) {
+            while (pos < query.size() && std::isspace(static_cast<unsigned char>(query[pos]))) ++pos;
+            if (pos >= query.size()) break;
+            size_t end = pos;
+            while (end < query.size() && !std::isspace(static_cast<unsigned char>(query[end]))) ++end;
+            std::string tok_lo;
+            std::string tok_compact;
+            for (size_t i = pos; i < end; ++i) {
+                const unsigned char ch = static_cast<unsigned char>(query[i]);
+                const char lc = static_cast<char>(std::tolower(ch));
+                tok_lo.push_back(lc);
+                if (std::isalnum(ch)) tok_compact.push_back(lc);
+            }
+            const bool m_lo = !tok_lo.empty() && (hay_lo.find(tok_lo) != std::string::npos);
+            const bool m_cp = !tok_compact.empty() && (hay_compact.find(tok_compact) != std::string::npos);
+            if (!m_lo && !m_cp) return false;
+            pos = end;
+        }
+        return true;
+    }
+
+    bool has_preset_search() const noexcept {
+        return total_preset_count() >= 10;
+    }
+
     int preset_menu_max_visible() const noexcept {
-        return std::clamp(static_cast<int>((m_log_h - 140.0f) / 22.0f), 4, 15);
+        const float reserve = has_preset_search() ? 164.0f : 140.0f;
+        return std::clamp(static_cast<int>((m_log_h - reserve) / 22.0f), 4, 14);
     }
 
     // Extract short category label from "01 SUB / MINIMOOG" -> "SUB", "00 CORE / ..." -> "CORE", etc.
@@ -911,12 +1075,20 @@ private:
     std::vector<int> filtered_preset_indices() const {
         std::vector<int> out;
         const int total = total_preset_count();
+        const int n_fac = static_cast<int>(m_spec.presets.size());
         out.reserve(static_cast<size_t>(total));
         for (int i = 0; i < total; ++i) {
-            if (m_preset_cat_filter.empty() || m_preset_cat_filter == "ALL" ||
-                preset_category_short(i) == m_preset_cat_filter) {
-                out.push_back(i);
+            if (!m_preset_cat_filter.empty() && m_preset_cat_filter != "ALL" &&
+                preset_category_short(i) != m_preset_cat_filter) {
+                continue;
             }
+            if (!m_preset_search.empty()) {
+                const std::string &full_name = (i < n_fac)
+                    ? m_spec.presets[static_cast<size_t>(i)].name
+                    : m_user_presets[static_cast<size_t>(i - n_fac)].name;
+                if (!matches_search_query(full_name, m_preset_search)) continue;
+            }
+            out.push_back(i);
         }
         return out;
     }
@@ -925,11 +1097,12 @@ private:
         constexpr float kRowH = 22.0f;
         const auto tabs = preset_category_tabs();
         const bool has_tabs = !tabs.empty();
+        const bool has_search = has_preset_search();
         const int filtered_n = static_cast<int>(filtered_preset_indices().size());
         const int vis = std::min(std::max(1, filtered_n), preset_menu_max_visible());
         const float min_w = has_tabs ? 440.0f : 300.0f;
         const float w = std::max(min_w, m_ub.pre_next.right() - m_ub.pre_prev.x);
-        const float extra_rows = has_tabs ? 2.0f : 1.0f; // Save row + optional Category Tab Bar
+        const float extra_rows = 1.0f + (has_tabs ? 1.0f : 0.0f) + (has_search ? 1.0f : 0.0f);
         const float h = kRowH * (static_cast<float>(vis) + extra_rows) + 2.0f;
         return {m_ub.pre_prev.x, m_util_rect.bottom() - 1.0f, std::min(w, m_log_w - 8.0f), h};
     }
@@ -940,6 +1113,7 @@ private:
         constexpr float kRowH = 22.0f;
         const auto tabs = preset_category_tabs();
         const bool has_tabs = !tabs.empty();
+        const bool has_search = has_preset_search();
         float cur_y = mr.y + 1.0f;
 
         // Row 0 (optional): Category Filter Tab Bar
@@ -949,6 +1123,20 @@ private:
                 const int ti = std::clamp(static_cast<int>((x - (mr.x + 1.0f)) / tw), 0, static_cast<int>(tabs.size()) - 1);
                 m_preset_cat_filter = (tabs[static_cast<size_t>(ti)] == "ALL") ? "" : tabs[static_cast<size_t>(ti)];
                 m_preset_scroll = 0;
+                m_preset_hl = -1;
+                return true;
+            }
+            cur_y += kRowH;
+        }
+
+        // Row 1 (optional): Live Search Row (click [X] clears query; clicking bar keeps menu focused)
+        if (has_search) {
+            if (y >= cur_y && y < cur_y + kRowH) {
+                if (!m_preset_search.empty() && x >= mr.right() - 26.0f) {
+                    m_preset_search.clear();
+                    m_preset_scroll = 0;
+                    m_preset_hl = -1;
+                }
                 return true;
             }
             cur_y += kRowH;
@@ -1010,8 +1198,15 @@ private:
             m_preset_menu_open = !m_preset_menu_open;
             if (m_preset_menu_open) {
                 m_user_presets = PresetStore::load_user_presets(m_spec.catalog_id);
+                m_preset_search.clear();
+                m_preset_hl = -1;
+                const auto flt = filtered_preset_indices();
+                int sel_pos = 0;
+                for (size_t i = 0; i < flt.size(); ++i) {
+                    if (flt[i] == m_preset_idx) { sel_pos = static_cast<int>(i); break; }
+                }
                 const int max_vis = preset_menu_max_visible();
-                m_preset_scroll = std::clamp(m_preset_idx - max_vis / 2, 0, std::max(0, total_preset_count() - max_vis));
+                m_preset_scroll = std::clamp(sel_pos - max_vis / 2, 0, std::max(0, static_cast<int>(flt.size()) - max_vis));
             }
             return;
         }
@@ -1211,21 +1406,31 @@ private:
             const bool hov = r.contains(m_hover_x, m_hover_y) || m_preset_menu_open;
             if (m_preset_menu_open) c.fill_rect(r.x, r.y, r.w, r.h, p.inv_bg);
             else if (hov) c.fill_rect(r.x, r.y, r.w, r.h, p.panel_hov);
-            char plbl[64]{};
+            char plbl[80]{};
             if (has_pre) {
                 const int idx = std::clamp(m_preset_idx, 0, total_pre - 1);
                 if (idx < n_fac) {
-                    std::snprintf(plbl, sizeof(plbl), "%02d %s%s", idx + 1, m_spec.presets[static_cast<size_t>(idx)].name.c_str(), m_preset_modified ? "*" : "");
+                    std::snprintf(plbl, sizeof(plbl), "%02d/%d %s%s", idx + 1, total_pre,
+                                  m_spec.presets[static_cast<size_t>(idx)].name.c_str(), m_preset_modified ? "*" : "");
                 } else {
                     const int uidx = idx - n_fac;
-                    std::snprintf(plbl, sizeof(plbl), "U%d %s%s", uidx + 1, m_user_presets[static_cast<size_t>(uidx)].name.c_str(), m_preset_modified ? "*" : "");
+                    std::snprintf(plbl, sizeof(plbl), "U%d/%d %s%s", uidx + 1, total_pre,
+                                  m_user_presets[static_cast<size_t>(uidx)].name.c_str(), m_preset_modified ? "*" : "");
                 }
             } else {
                 std::snprintf(plbl, sizeof(plbl), "01 DEFAULT");
             }
+            std::string ptxt(plbl);
+            const float max_pw = std::max(40.0f, r.w - 28.0f);
+            if (CadCanvas::measure_text(ptxt.c_str(), 6.8f) > max_pw) {
+                while (ptxt.size() > 6u && CadCanvas::measure_text((ptxt + "..").c_str(), 6.8f) > max_pw) {
+                    ptxt.pop_back();
+                }
+                ptxt += "..";
+            }
             const Color fg = m_preset_menu_open ? p.inv_fg : p.text_pri;
             const Color caret_c = m_preset_menu_open ? p.inv_fg : p.text_dim;
-            c.draw_text(r.x + 8.0f, r.y + 9.5f, plbl, 6.8f, fg, CadCanvas::Align::Left, 1.05f);
+            c.draw_text(r.x + 8.0f, r.y + 9.5f, ptxt.c_str(), 6.8f, fg, CadCanvas::Align::Left, 1.05f);
             c.draw_text(r.right() - 8.0f, r.y + 9.5f, m_preset_menu_open ? "^" : "V", 5.8f, caret_c, CadCanvas::Align::Right, 1.0f);
             c.draw_vline(r.right(), r.y, r.bottom(), p.border);
         }
@@ -1598,6 +1803,7 @@ private:
 
         const auto tabs = preset_category_tabs();
         const bool has_tabs = !tabs.empty();
+        const bool has_search = has_preset_search();
         const auto filtered = filtered_preset_indices();
         const int total = static_cast<int>(filtered.size());
         const int max_vis = preset_menu_max_visible();
@@ -1627,17 +1833,51 @@ private:
             c.draw_hline(mr.x, mr.right(), cur_y, p.border_hi);
         }
 
+        // Optional Row 1: Instant Live Search Input Bar (active immediately on keyboard typing!)
+        if (has_search) {
+            const Rect sr{mr.x + 1.0f, cur_y, mr.w - 2.0f, kRowH};
+            c.fill_rect(sr.x, sr.y, sr.w, sr.h, p.stage_bg);
+            c.fill_rect(sr.x, sr.y, 3.0f, sr.h, p.accent);
+            c.draw_text(sr.x + 10.0f, sr.y + 7.5f, "FIND:", 5.8f, p.accent, CadCanvas::Align::Left, 1.15f);
+            const bool blink = (static_cast<int>(m_time_sec * 2.2f) & 1) == 0;
+            if (m_preset_search.empty()) {
+                const char *ph = blink ? "_ TYPE TO FILTER (MS-20, 303, TAPE, FDN...)" : "  TYPE TO FILTER (MS-20, 303, TAPE, FDN...)";
+                c.draw_text(sr.x + 48.0f, sr.y + 7.5f, ph, 5.7f, p.text_dim, CadCanvas::Align::Left, 0.95f);
+            } else {
+                std::string qdisp;
+                qdisp.reserve(m_preset_search.size() + 2u);
+                for (unsigned char ch : m_preset_search) qdisp.push_back(static_cast<char>(std::toupper(ch)));
+                if (blink) qdisp.push_back('_');
+                c.draw_text(sr.x + 48.0f, sr.y + 7.5f, qdisp.c_str(), 6.3f, p.text_pri, CadCanvas::Align::Left, 1.15f);
+
+                const Rect clr_r{sr.right() - 22.0f, sr.y, 22.0f, kRowH};
+                const bool clr_hov = clr_r.contains(m_hover_x, m_hover_y);
+                if (clr_hov) c.fill_rect(clr_r.x, clr_r.y, clr_r.w, clr_r.h, p.warn);
+                c.draw_vline(clr_r.x, clr_r.y, clr_r.bottom(), p.border);
+                c.draw_text(clr_r.cx(), clr_r.y + 7.5f, "X", 5.8f,
+                            clr_hov ? Color::hex(0xF6F7F9) : p.text_sec, CadCanvas::Align::Center, 1.1f);
+            }
+            cur_y += kRowH;
+            c.draw_hline(mr.x, mr.right(), cur_y, p.border_hi);
+        }
+
         // Action Row: [+ SAVE CURRENT AS USER PRESET] + live scroll range badge
         const Rect save_r{mr.x + 1.0f, cur_y, mr.w - 2.0f, kRowH};
         const bool save_hov = save_r.contains(m_hover_x, m_hover_y);
         c.fill_rect(save_r.x, save_r.y, save_r.w, save_r.h, save_hov ? p.accent : p.bg);
         c.draw_text(save_r.x + 10.0f, save_r.y + 7.5f, "+ SAVE CURRENT AS USER PRESET", 6.1f,
                     save_hov ? Color::hex(0xF6F7F9) : p.accent, CadCanvas::Align::Left, 1.1f);
-        if (total > 0) {
-            char cnt_buf[32]{};
-            const int lo = std::min(total, m_preset_scroll + 1);
-            const int hi = std::min(total, m_preset_scroll + vis);
-            std::snprintf(cnt_buf, sizeof(cnt_buf), has_sb ? "%d-%d / %d  (WHEEL)" : "%d PRESETS", lo, hi, total);
+        {
+            char cnt_buf[40]{};
+            if (total == 0) {
+                std::snprintf(cnt_buf, sizeof(cnt_buf), "0 / %d MATCHES", total_preset_count());
+            } else if (!m_preset_search.empty()) {
+                std::snprintf(cnt_buf, sizeof(cnt_buf), "%d / %d MATCHES", total, total_preset_count());
+            } else {
+                const int lo = std::min(total, m_preset_scroll + 1);
+                const int hi = std::min(total, m_preset_scroll + vis);
+                std::snprintf(cnt_buf, sizeof(cnt_buf), has_sb ? "%d-%d / %d  (WHEEL)" : "%d PRESETS", lo, hi, total);
+            }
             c.draw_text(save_r.right() - 10.0f, save_r.y + 7.5f, cnt_buf, 5.5f,
                         save_hov ? Color::hex(0xF6F7F9) : p.text_dim, CadCanvas::Align::Right, 0.95f);
         }
@@ -1647,13 +1887,19 @@ private:
         const int n_fac = static_cast<int>(m_spec.presets.size());
         const float list_top = cur_y;
         const float row_w = mr.w - 2.0f - sb_w;
+        if (total == 0) {
+            const Rect rr{mr.x + 1.0f, list_top, row_w, kRowH};
+            c.draw_text(rr.cx(), rr.y + 7.5f, "NO MATCHING PRESETS  /  ESC OR [X] TO CLEAR", 5.8f,
+                        p.text_dim, CadCanvas::Align::Center, 0.95f);
+        }
         for (int r = 0; r < vis; ++r) {
             const int fidx = m_preset_scroll + r;
             if (fidx >= total) break;
             const int idx = filtered[static_cast<size_t>(fidx)];
             const Rect rr{mr.x + 1.0f, list_top + r * kRowH, row_w, kRowH};
             const bool is_sel = (idx == m_preset_idx);
-            const bool is_hov = rr.contains(m_hover_x, m_hover_y);
+            const bool is_hl  = (fidx == m_preset_hl);
+            const bool is_hov = rr.contains(m_hover_x, m_hover_y) || is_hl;
             const bool is_user = (idx >= n_fac);
 
             if (is_sel) {
@@ -1661,6 +1907,7 @@ private:
                 c.fill_rect(rr.x, rr.y, 3.0f, rr.h, p.accent);
             } else if (is_hov) {
                 c.fill_rect(rr.x, rr.y, rr.w, rr.h, p.panel_hov);
+                if (is_hl) c.fill_rect(rr.x, rr.y, 3.0f, rr.h, p.accent2);
             }
 
             if (has_tabs) {
@@ -1717,8 +1964,13 @@ private:
     // Reusable Contextual Category-Tab Picker Menu (shares Braun Atelier CAD
     // dropdown grammar for FLOW [SWAP] & [+ ADD] with ZERO duplicate UI chrome)
     // ------------------------------------------------------------------------
+    bool has_picker_search() const noexcept {
+        return m_picker_items.size() >= 10u;
+    }
+
     int picker_menu_max_visible() const noexcept {
-        return std::clamp(static_cast<int>((m_log_h - 175.0f) / 22.0f), 4, 13);
+        const float reserve = has_picker_search() ? 198.0f : 175.0f;
+        return std::clamp(static_cast<int>((m_log_h - reserve) / 22.0f), 4, 12);
     }
 
     std::vector<std::string> picker_category_tabs() const {
@@ -1738,9 +1990,15 @@ private:
         std::vector<int> out;
         out.reserve(m_picker_items.size());
         for (size_t i = 0; i < m_picker_items.size(); ++i) {
-            if (m_picker_cat.empty() || m_picker_cat == "ALL" || m_picker_items[i].category == m_picker_cat) {
-                out.push_back(static_cast<int>(i));
+            const auto &it = m_picker_items[i];
+            if (!m_picker_cat.empty() && m_picker_cat != "ALL" && it.category != m_picker_cat) {
+                continue;
             }
+            if (!m_picker_search.empty()) {
+                const std::string hay = it.category + " " + it.label + " " + it.subtitle;
+                if (!matches_search_query(hay, m_picker_search)) continue;
+            }
+            out.push_back(static_cast<int>(i));
         }
         return out;
     }
@@ -1749,10 +2007,11 @@ private:
         constexpr float kRowH = 22.0f;
         const auto tabs = picker_category_tabs();
         const int tab_rows = tabs.empty() ? 0 : (tabs.size() > 8 ? 2 : 1);
+        const int search_rows = has_picker_search() ? 1 : 0;
         const int filtered_n = static_cast<int>(filtered_picker_indices().size());
         const int vis = std::min(std::max(1, filtered_n), picker_menu_max_visible());
         const float w = std::min(516.0f, m_log_w - 24.0f);
-        const float h = kRowH * (static_cast<float>(vis) + 1.0f + static_cast<float>(tab_rows)) + 2.0f;
+        const float h = kRowH * (static_cast<float>(vis) + 1.0f + static_cast<float>(tab_rows + search_rows)) + 2.0f;
         float x = (m_picker_anchor.w > 1.0f) ? (m_picker_anchor.right() - w) : (m_stage_rect.x + 12.0f);
         float y = (m_picker_anchor.h > 1.0f) ? (m_picker_anchor.bottom() + 2.0f) : (m_stage_rect.y + 26.0f);
         x = std::clamp(x, 12.0f, std::max(12.0f, m_log_w - w - 12.0f));
@@ -1789,10 +2048,24 @@ private:
                     const std::string &chosen = tabs[start_i + rel];
                     m_picker_cat = (chosen == "ALL") ? "" : chosen;
                     m_picker_scroll = 0;
+                    m_picker_hl = -1;
                     return true;
                 }
                 cur_y += kRowH;
             }
+        }
+
+        // Optional Search Input Row
+        if (has_picker_search()) {
+            if (y >= cur_y && y < cur_y + kRowH) {
+                if (!m_picker_search.empty() && x >= mr.right() - 26.0f) {
+                    m_picker_search.clear();
+                    m_picker_scroll = 0;
+                    m_picker_hl = -1;
+                }
+                return true;
+            }
+            cur_y += kRowH;
         }
 
         const auto filtered = filtered_picker_indices();
@@ -1888,14 +2161,47 @@ private:
             }
         }
 
+        // Optional Live Search Row for Component Picker
+        if (has_picker_search()) {
+            const Rect sr{mr.x + 1.0f, cur_y, mr.w - 2.0f, kRowH};
+            c.fill_rect(sr.x, sr.y, sr.w, sr.h, p.stage_bg);
+            c.fill_rect(sr.x, sr.y, 3.0f, sr.h, p.accent2);
+            c.draw_text(sr.x + 10.0f, sr.y + 7.5f, "FIND:", 5.8f, p.accent2, CadCanvas::Align::Left, 1.15f);
+            const bool blink = (static_cast<int>(m_time_sec * 2.2f) & 1) == 0;
+            if (m_picker_search.empty()) {
+                const char *ph = blink ? "_ TYPE TO FILTER MODULES & FORMULAS..." : "  TYPE TO FILTER MODULES & FORMULAS...";
+                c.draw_text(sr.x + 48.0f, sr.y + 7.5f, ph, 5.7f, p.text_dim, CadCanvas::Align::Left, 0.95f);
+            } else {
+                std::string qdisp;
+                qdisp.reserve(m_picker_search.size() + 2u);
+                for (unsigned char ch : m_picker_search) qdisp.push_back(static_cast<char>(std::toupper(ch)));
+                if (blink) qdisp.push_back('_');
+                c.draw_text(sr.x + 48.0f, sr.y + 7.5f, qdisp.c_str(), 6.3f, p.text_pri, CadCanvas::Align::Left, 1.15f);
+
+                const Rect clr_r{sr.right() - 22.0f, sr.y, 22.0f, kRowH};
+                const bool clr_hov = clr_r.contains(m_hover_x, m_hover_y);
+                if (clr_hov) c.fill_rect(clr_r.x, clr_r.y, clr_r.w, clr_r.h, p.warn);
+                c.draw_vline(clr_r.x, clr_r.y, clr_r.bottom(), p.border);
+                c.draw_text(clr_r.cx(), clr_r.y + 7.5f, "X", 5.8f,
+                            clr_hov ? Color::hex(0xF6F7F9) : p.text_sec, CadCanvas::Align::Center, 1.1f);
+            }
+            cur_y += kRowH;
+            c.draw_hline(mr.x, mr.right(), cur_y, p.border_hi);
+        }
+
         const float list_top = cur_y;
         const float row_w = mr.w - 2.0f - sb_w;
+        if (total == 0) {
+            const Rect rr{mr.x + 1.0f, list_top, row_w, kRowH};
+            c.draw_text(rr.cx(), rr.y + 7.5f, "NO MATCHING MODULES  /  ESC OR [X] TO CLEAR", 5.8f,
+                        p.text_dim, CadCanvas::Align::Center, 0.95f);
+        }
         for (int r = 0; r < vis; ++r) {
             const int fidx = m_picker_scroll + r;
             if (fidx >= total) break;
             const auto &it = m_picker_items[static_cast<size_t>(filtered[static_cast<size_t>(fidx)])];
             const Rect rr{mr.x + 1.0f, list_top + r * kRowH, row_w, kRowH};
-            const bool is_hov = rr.contains(m_hover_x, m_hover_y);
+            const bool is_hov = rr.contains(m_hover_x, m_hover_y) || (fidx == m_picker_hl);
             const bool is_quick = (it.category == "QUICK");
 
             if (is_hov) {
@@ -1942,11 +2248,11 @@ private:
 
     void build_hover_tooltip(char *buf, size_t sz) const noexcept {
         if (m_picker_open) {
-            std::snprintf(buf, sz, "COMPONENT PICKER  /  CLICK MODULE OR FORMULA TO SPLICE  /  WHEEL: SCROLL  /  ESC: CLOSE");
+            std::snprintf(buf, sz, "COMPONENT PICKER  /  TYPE TO SEARCH  /  UP/DN + ENTER  /  ESC: CLEAR/CLOSE");
             return;
         }
         if (m_preset_menu_open) {
-            std::snprintf(buf, sz, "PRESET BROWSER  /  CLICK TO LOAD  /  + SAVE TO DISK  /  X TO DELETE");
+            std::snprintf(buf, sz, "PRESET BROWSER  /  TYPE TO SEARCH  /  UP/DN + ENTER  /  ESC: CLEAR/CLOSE");
             return;
         }
         const float x = m_hover_x, y = m_hover_y;
@@ -2047,12 +2353,16 @@ private:
     bool m_preset_modified{false};
     bool m_preset_menu_open{false};
     int m_preset_scroll{0};
+    int m_preset_hl{-1};
     std::string m_preset_cat_filter;
+    std::string m_preset_search;
     std::vector<UserPresetEntry> m_user_presets;
     bool m_picker_open{false};
     int m_picker_scroll{0};
+    int m_picker_hl{-1};
     std::string m_picker_header;
     std::string m_picker_cat;
+    std::string m_picker_search;
     Rect m_picker_anchor{};
     std::vector<PickerItem> m_picker_items;
     std::function<void(int, const PickerItem &)> m_picker_on_pick;

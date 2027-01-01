@@ -480,6 +480,83 @@ int main() {
         xy.push_trail(0.3f, 0.4f);
         xy.push_trail(0.62f, 0.71f);
         xy.draw(cv, {16.0f, 16.0f, 340.0f, 180.0f}, pal, 0.62f, 0.71f, "CUTOFF", "RES", "1.4KHZ", "71%", -10.0f, -10.0f);
+
+        // Live Search Bar in Preset Dropdown & Component Picker (token + compact hyphen-agnostic match + keyboard nav)
+        {
+            PluginUiSpec sspec{};
+            sspec.catalog_id = "TEST_SEARCH";
+            sspec.brand = "AETHEL";
+            sspec.title = "FORMEL";
+            sspec.subtitle = "LIVE SEARCH TEST";
+            sspec.param_count = 1;
+            sspec.sliders = {{0, "CUTOFF", 0.0, 1.0, 0.5, false, nullptr, ControlKind::PrecisionDial, 0}};
+            sspec.presets = {
+                {"00 CORE / ADAA TUBE SAT",          {0.10}},
+                {"01 SUB / MINIMOOG 3-OSC LADDER",   {0.20}},
+                {"01 SUB / TB-303 ACID SQUELCH",     {0.30}},
+                {"01 SUB / MS-20 SCREAM SALLEN",     {0.40}},
+                {"01 SUB / SH-101 MONO BASS",        {0.50}},
+                {"04 EQ / PULTEC EQP-1A TRICK",      {0.55}},
+                {"05 DYN / 1176 FET PEAK LIMITER",   {0.60}},
+                {"05 DYN / LA-2A OPTICAL LEVELER",   {0.65}},
+                {"05 DYN / STUDER A800 TAPE HYST",   {0.70}},
+                {"06 SPACE / LEXICON HADAMARD FDN",  {0.80}},
+                {"06 SPACE / EMT-140 PLATE",         {0.85}},
+                {"06 SPACE / EVENTIDE H3000 PITCH",  {0.90}},
+            };
+            double p0 = 0.1;
+            int loaded_idx = -1;
+            PluginUiCallbacks scb{};
+            scb.get_param = [&](uint32_t) { return p0; };
+            scb.send_param = [&](UiParamEvent::Type, uint32_t, double v) { p0 = v; };
+            scb.on_preset_loaded = [&](int idx) { loaded_idx = idx; };
+
+            CadUi sui(sspec, scb);
+            sui.resize(900, 560);
+            sui.set_preset_menu_open(true);
+            // Type "ms 20" (space-separated tokens must match "MS-20 SCREAM SALLEN")
+            for (char ch : std::string("ms 20")) {
+                assert(sui.on_key_down(Key_None, ch, false, false));
+            }
+            assert(sui.preset_search_query() == "ms 20");
+            sui.render(0.016f); // must render cleanly with active search query
+            assert(sui.on_key_down(Key_Return, 0, false, false));
+            assert(!sui.preset_menu_open());
+            assert(loaded_idx == 3);
+
+            // Compact hyphen-free query "tb303" must match "TB-303 ACID SQUELCH"
+            sui.set_preset_menu_open(true);
+            for (char ch : std::string("tb303")) assert(sui.on_key_down(Key_None, ch, false, false));
+            assert(sui.on_key_down(Key_Return, 0, false, false));
+            assert(loaded_idx == 2);
+
+            // First Esc clears query (keeps menu open); second Esc closes menu
+            sui.set_preset_menu_open(true);
+            for (char ch : std::string("la2a")) assert(sui.on_key_down(Key_None, ch, false, false));
+            assert(sui.on_key_down(Key_Escape, 0, false, false));
+            assert(sui.preset_menu_open() && sui.preset_search_query().empty());
+            assert(sui.on_key_down(Key_Escape, 0, false, false));
+            assert(!sui.preset_menu_open());
+
+            // Component Picker Live Search (type "fdn" + Enter)
+            std::vector<PickerItem> pitems;
+            for (int i = 0; i < 12; ++i) {
+                pitems.push_back({i < 4 ? "QUICK" : "SPACE",
+                                  i == 9 ? "4X4 HADAMARD FDN" : ("MODULE " + std::to_string(i)),
+                                  i == 9 ? "REVERB" : "DSP",
+                                  "k" + std::to_string(i)});
+            }
+            int picked_orig = -1;
+            sui.open_picker_menu("SWAP STAGE", pitems, "QUICK",
+                                 [&](int idx, const PickerItem &) { picked_orig = idx; });
+            // Typing "fdn" while on QUICK tab must auto-fallback to ALL and match item 9!
+            for (char ch : std::string("fdn")) assert(sui.on_key_down(Key_None, ch, false, false));
+            sui.render(0.016f);
+            assert(sui.on_key_down(Key_Return, 0, false, false));
+            assert(!sui.picker_menu_open());
+            assert(picked_orig == 9);
+            std::printf("[PASS] Live Preset & Component Picker Search (token/compact/Esc/Enter/auto-ALL) verified.\n");
+        }
     }
 
     std::filesystem::remove_all(tmp_cfg);
