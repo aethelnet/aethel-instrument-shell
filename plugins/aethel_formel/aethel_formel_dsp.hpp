@@ -2734,6 +2734,23 @@ class FormulaProgramStore {
 public:
     static constexpr int kRingSlots = 8;
 
+    class RtGuard {
+    public:
+        RtGuard(const FormulaProgramStore &store, int slot) noexcept
+            : m_store(&store), m_slot(slot) {}
+        ~RtGuard() noexcept {
+            if (m_store) m_store->m_rt_slot.store(-1, std::memory_order_release);
+        }
+        RtGuard(const RtGuard &) = delete;
+        RtGuard &operator=(const RtGuard &) = delete;
+        [[nodiscard]] inline const CompiledFormula &formula() const noexcept {
+            return m_store->m_slots[static_cast<size_t>(m_slot)];
+        }
+    private:
+        const FormulaProgramStore *m_store{nullptr};
+        int m_slot{0};
+    };
+
     FormulaProgramStore() {
         m_slots[0] = FormulaCompiler::compile("adaa_tanh(drive[0.5..12=3.0] * x)");
         m_active_slot.store(0, std::memory_order_release);
@@ -2744,12 +2761,28 @@ public:
     CompiledFormula publish(const std::string &src) {
         CompiledFormula cf = FormulaCompiler::compile(src);
         if (cf.valid) {
-            const int next = (m_active_slot.load(std::memory_order_relaxed) + 1) & (kRingSlots - 1);
+            const int cur = m_active_slot.load(std::memory_order_relaxed) & (kRingSlots - 1);
+            int next = (cur + 1) & (kRingSlots - 1);
+            const int pinned = m_rt_slot.load(std::memory_order_seq_cst);
+            if (next == pinned) {
+                next = (next + 1) & (kRingSlots - 1);
+            }
             m_slots[static_cast<size_t>(next)] = cf;
-            m_active_slot.store(next, std::memory_order_release);
+            m_active_slot.store(next, std::memory_order_seq_cst);
             m_gen.fetch_add(1u, std::memory_order_release);
         }
         return cf;
+    }
+
+    // Wait-free RT audio-thread pin: guarantees publish() skips the slot while audio processes!
+    [[nodiscard]] inline RtGuard acquire_rt() const noexcept {
+        for (;;) {
+            const int idx = m_active_slot.load(std::memory_order_acquire) & (kRingSlots - 1);
+            m_rt_slot.store(idx, std::memory_order_seq_cst);
+            if ((m_active_slot.load(std::memory_order_seq_cst) & (kRingSlots - 1)) == idx) {
+                return RtGuard(*this, idx);
+            }
+        }
     }
 
     [[nodiscard]] inline const CompiledFormula &active() const noexcept {
@@ -2764,6 +2797,7 @@ public:
 private:
     std::array<CompiledFormula, kRingSlots> m_slots{};
     std::atomic<int> m_active_slot{0};
+    mutable std::atomic<int> m_rt_slot{-1};
     std::atomic<uint32_t> m_gen{0};
 };
 

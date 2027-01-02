@@ -9,6 +9,16 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Keep plugin DSOs cleanly isolated on Linux/macOS: only explicit entry symbols
+# (clap_entry, GetPluginFactory, ModuleEntry/Exit, lv2_descriptor) are exported,
+# preventing STB_GNU_UNIQUE DSO pinning & cross-plugin static collisions on dlclose.
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique>)
+endif()
+
 option(AUDIO_CORE_BUILD_CLAP_PLUGIN "Build CLAP/VST3/AUv2/LV2 plugins" ON)
 option(BUILD_STANDALONE_PLUGINS "Build standalone plugin targets" ON)
 option(AUDIO_CORE_BUILD_GUI "Ignored compatibility flag" OFF)

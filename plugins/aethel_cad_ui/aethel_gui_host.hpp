@@ -168,6 +168,17 @@ public:
 
     ~NativeWindowBridge() {
         detach();
+#if defined(_WIN32)
+        if (m_shell32) {
+            FreeLibrary(m_shell32);
+            m_shell32 = nullptr;
+        }
+#elif !defined(__APPLE__)
+        if (m_x11.lib) {
+            dlclose(m_x11.lib);
+            m_x11.lib = nullptr;
+        }
+#endif
     }
 
     static bool is_api_supported(const char *api, bool is_floating) noexcept {
@@ -666,7 +677,12 @@ private:
             0, 0, init_w, init_h,
             parent, nullptr, hinst, this);
         if (!m_hwnd) return false;
-        if (HMODULE sm = LoadLibraryA("shell32.dll")) {
+        HMODULE sm = GetModuleHandleA("shell32.dll");
+        if (!sm) {
+            if (!m_shell32) m_shell32 = LoadLibraryA("shell32.dll");
+            sm = m_shell32;
+        }
+        if (sm) {
             using FnDragAcceptFiles = void (WINAPI *)(HWND, BOOL);
             if (auto afn = reinterpret_cast<FnDragAcceptFiles>(GetProcAddress(sm, "DragAcceptFiles"))) {
                 afn(m_hwnd, TRUE);
@@ -680,6 +696,7 @@ private:
     }
 
     HWND m_hwnd{nullptr};
+    HMODULE m_shell32{nullptr};
     HDC m_mem_dc{nullptr};
     HBITMAP m_dib_bmp{nullptr};
     HBITMAP m_old_bmp{nullptr};

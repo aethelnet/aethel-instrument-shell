@@ -38,6 +38,13 @@
     _ui = nullptr;
 }
 
+- (void)viewWillMoveToSuperview:(NSView *)newSuperview {
+    if (!newSuperview) {
+        [self stopTimer];
+    }
+    [super viewWillMoveToSuperview:newSuperview];
+}
+
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }

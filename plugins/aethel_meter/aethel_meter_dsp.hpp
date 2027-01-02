@@ -123,6 +123,10 @@ public:
     }
 
     void reset_integrated_and_peaks() noexcept {
+        m_s1_l = {}; m_s1_r = {};
+        m_s2_l = {}; m_s2_r = {};
+        m_cur_acc = 0.0;
+        m_cur_smp = 0;
         m_hist.fill(0);
         m_int_lufs = -70.0f;
         m_max_tp_lin = 0.0f;
@@ -132,8 +136,9 @@ public:
     inline void process_sample(float in_l, float in_r,
                                float trim_db, float mono_amt,
                                float &out_l, float &out_r) noexcept {
-        // 1. Apply monitoring trim / mono check only when non-default (preserves bit-exact pass-through!)
-        float xl = in_l, xr = in_r;
+        // 1. Apply monitoring trim / mono check only when non-default (preserves bit-exact pass-through for finite audio!)
+        float xl = std::isfinite(in_l) ? in_l : 0.0f;
+        float xr = std::isfinite(in_r) ? in_r : 0.0f;
         if (std::abs(trim_db) > 0.01f) {
             const float g = std::pow(10.0f, trim_db * 0.05f);
             xl *= g;
@@ -148,17 +153,21 @@ public:
         out_l = xl;
         out_r = xr;
 
+        // Clamp analysis feed so upstream +1e9 overload bombs never overflow squared K-weighting accumulator
+        const float ml = std::clamp(xl, -16.0f, 16.0f);
+        const float mr = std::clamp(xr, -16.0f, 16.0f);
+
         // 2. 4x Oversampled True-Peak Detector (ITU-R BS.1770-4 polyphase FIR)
-        const float tp_l = compute_true_peak_4x(m_tp_hist_l, xl);
-        const float tp_r = compute_true_peak_4x(m_tp_hist_r, xr);
+        const float tp_l = compute_true_peak_4x(m_tp_hist_l, ml);
+        const float tp_r = compute_true_peak_4x(m_tp_hist_r, mr);
         m_tp_wr = (m_tp_wr + 1) % kTpTapsPerPhase;
         const float tp = std::max(tp_l, tp_r);
         m_tp_lin = std::max(tp, m_tp_lin * 0.9997f);
         if (tp > m_max_tp_lin) m_max_tp_lin = tp;
 
         // 3. ITU-R BS.1770-4 K-Weighting (Stage 1 Pre-Filter + Stage 2 RLB HPF)
-        const double kl = m_s2_l.process(m_s1_l.process(static_cast<double>(xl), m_c1), m_c2);
-        const double kr = m_s2_r.process(m_s1_r.process(static_cast<double>(xr), m_c1), m_c2);
+        const double kl = m_s2_l.process(m_s1_l.process(static_cast<double>(ml), m_c1), m_c2);
+        const double kr = m_s2_r.process(m_s1_r.process(static_cast<double>(mr), m_c1), m_c2);
         m_cur_acc += (kl * kl + kr * kr);
         if (++m_cur_smp >= m_block_len) {
             const double mean_sq = m_cur_acc / static_cast<double>(m_block_len);
@@ -199,9 +208,9 @@ private:
             const double y = c.b0 * x + z1;
             z1 = c.b1 * x - c.a1 * y + z2;
             z2 = c.b2 * x - c.a2 * y;
-            if (std::abs(z1) < 1e-18) z1 = 0.0;
-            if (std::abs(z2) < 1e-18) z2 = 0.0;
-            return y;
+            if (!std::isfinite(z1) || std::abs(z1) < 1e-18) z1 = 0.0;
+            if (!std::isfinite(z2) || std::abs(z2) < 1e-18) z2 = 0.0;
+            return std::isfinite(y) ? y : 0.0;
         }
     };
 

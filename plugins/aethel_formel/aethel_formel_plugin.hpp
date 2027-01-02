@@ -2304,6 +2304,8 @@ inline bool fm_init(const clap_plugin_t *plugin) {
     return true;
 }
 inline void fm_destroy(const clap_plugin_t *plugin) {
+    if (!plugin) return;
+    fm_gui_destroy(plugin);
     delete static_cast<AethelFormelPlug *>(plugin->plugin_data);
 }
 inline bool fm_activate(const clap_plugin_t *plugin, double sr, uint32_t, uint32_t) {
@@ -2347,7 +2349,8 @@ inline clap_process_status fm_process(const clap_plugin_t *plugin, const clap_pr
         }
     }
 
-    const CompiledFormula &prog = plug->store.active();
+    const auto prog_guard = plug->store.acquire_rt();
+    const CompiledFormula &prog = prog_guard.formula();
     if (plug->dsp.sync_program(plug->store.generation(), prog.num_delay_slots)) {
         // Snap parameter smoothers atomically inside the 18ms raised-cosine crossfade -> ZERO preset-switch sweep!
         plug->snap_smoothed();
